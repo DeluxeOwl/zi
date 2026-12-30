@@ -24,9 +24,9 @@ fn Settings.new() -> Settings { Settings {} }
 
 /// A row in the settings window. Its number travels through native/mac.m and back.
 @derive(Copy, Eq)
-enum Field { Shortcut, Mode, Mic, Words, Position, Glass, Space, Login, Pasting, Language }
+enum Field { Shortcut, Mode, Mic, Words, Position, Glass, Space, Login, Pasting, Language, Hooks }
 
-const FIELDS: [Field; 10] = [.Shortcut, .Mode, .Mic, .Words, .Position, .Glass, .Space, .Login, .Pasting, .Language]
+const FIELDS: [Field; 11] = [.Shortcut, .Mode, .Mic, .Words, .Position, .Glass, .Space, .Login, .Pasting, .Language, .Hooks]
 
 fn Field.id(f: Field) -> i32 {
     for i in 0..FIELDS.len() {
@@ -61,6 +61,7 @@ fn Settings.set(mut s: Settings, f: Field, value: i32, mics: [Mic]) -> bool {
         .Glass => s.light = on
         .Space => s.space = on
         .Login | .Pasting => return false // macOS keeps these
+        .Hooks => return false // files in a folder
         .Language => return false // saved once its pack is there
     }
     true
@@ -76,7 +77,7 @@ fn mic_index(mics: [Mic], uid: str) -> i32 {
 test "every field comes back from its number" {
     for f in FIELDS { assert Field.of_id(f.id()) == .Some(f) }
     assert Field.of_id(-1) == .None
-    assert Field.of_id(10) == .None
+    assert Field.of_id(11) == .None
 }
 
 test "settings survive saving, and an older file gets the defaults" {

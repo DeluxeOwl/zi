@@ -10,12 +10,26 @@ another language in Settings downloads its model once, about 35 MB.
 
 Needs [Blood](https://blood-lang.org) 0.0.28, Rust and the Xcode command line tools.
 
+## Hooks
+
+A hook changes the text before it's pasted. It's any executable file in `~/Library/Application Support/Zi/hooks`
+(Settings → Hooks → Open Folder): the text comes in on stdin, and what it prints is pasted. The language is its first
+argument. Hooks run in the order of their names, each on what the last one printed. One that fails, or takes longer than
+30 seconds, is skipped.
+
+[`hooks/10-remove-diacritics`](hooks/10-remove-diacritics) turns "Știu că" into "Stiu ca". To use it:
+
+    cp hooks/10-remove-diacritics ~/Library/Application\ Support/Zi/hooks/
+
+## Files
+
 | File | |
 |---|---|
 | `main.blood` | the app loop |
 | `app.blood` | what each key press does |
 | `settings.blood` | what can be changed, and how it's saved |
 | `languages.blood` | the languages, and the models they need |
+| `hooks.blood` | running the hooks |
 | `asr.blood` | tinyasr, and turning its events into text |
 | `native/mac.m` | microphone, shortcut, menu, glass, settings window, downloads, pasting |
 | `assets` | the icon; `swift assets/make-icon.swift` rebuilds `Zi.icns` |

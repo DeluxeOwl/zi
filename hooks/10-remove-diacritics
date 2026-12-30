@@ -1,0 +1,4 @@
+#!/bin/bash
+# Romanian only: ă â î ș ț become a a i s t, and so does every other accented letter (é, ü).
+[ "$1" = ro ] || exec cat
+exec /usr/bin/perl -CSD -MUnicode::Normalize -pe '$_ = NFD($_); s/\p{Mn}//g'

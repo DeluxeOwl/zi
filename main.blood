@@ -35,6 +35,7 @@ extern service Mac {
     fn form_open() -> bool = "mac_form_open"
     fn download(url: [u8], sha: [u8], to: [u8]) = "mac_download"
     fn download_cancel() = "mac_download_cancel"
+    fn open(path: [u8]) = "mac_open"
     fn copy(text: [u8]) = "mac_copy"
     fn paste(text: [u8]) = "mac_paste"
 }
@@ -102,7 +103,7 @@ fn drain(s: Session, mut speech: Speech, mut buf: Vec<f32>) needs { Mac, Tiny } 
     }
 }
 
-fn transcribe(path: str) -> str needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
+fn transcribe(path: str) -> str needs { Mac, Tiny, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
     let l = LANGS[lang_index(load_settings().lang)]
     if !have_pack(l.pack) { fail Stop { why: "${l.name} isn't downloaded yet: pick it in Zi's settings" } }
     let m = load_models(l.pack)?
@@ -113,7 +114,10 @@ fn transcribe(path: str) -> str needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fai
     drain(s, mut speech, mut buf)
     hear(mut speech, Tiny.finish(s))
     Tiny.close(s)
-    speech.text()
+    let problem = ""
+    let text = run_hooks(hooks_dir(), l.code, speech.text(), mut problem)
+    if !problem.is_empty() { std.sys.Stdio.eprintln("zi: $problem") }
+    text
 }
 
 /// Shows `text` for a few seconds.
@@ -166,6 +170,20 @@ fn deliver(text: str) needs { Mac } {
         Mac.copy(text)
         notice("Copied. To paste automatically, allow Zi under Accessibility")
         Mac.ask_paste()
+    }
+}
+
+fn hooks_dir() -> str needs { std.sys.Env } { "${data_dir()}/hooks" }
+
+/// Shows the hooks folder in Finder, with a note on how hooks work.
+fn open_hooks() needs { Mac, std.sys.Env, std.sys.Fs } {
+    let dir = hooks_dir()
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/README.txt", HOOKS_README)?
+        Mac.open(dir)
+    } catch {
+        std.sys.IoError { .. } => notice("Zi couldn't make its hooks folder")
     }
 }
 
@@ -233,6 +251,7 @@ fn show_settings(s: Settings, lang: u64, mics: [Mic]) needs { Mac } {
     Mac.form_choice(Field.Glass.id(), "Glass", "Dark\nLight", if s.light { 1 } else { 0 }, false)
     Mac.form_switch(Field.Space.id(), "Add a space at the end", s.space)
     Mac.form_switch(Field.Login.id(), "Start at login", Mac.login())
+    Mac.form_button(Field.Hooks.id(), "Hooks", "Open Folder")
     if !Mac.can_paste() { Mac.form_button(Field.Pasting.id(), "Pasting into other apps", "Allow…") }
     Mac.form_show()
 }
@@ -245,7 +264,7 @@ fn download(lang: u64) needs { Mac, std.sys.Env } {
     Mac.download("$PACKS_AT/$pack.tzf.gz", pack_sha(pack), to)
 }
 
-fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
+fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs, std.sys.Process } fails { Stop } {
     let first = !(std.sys.Fs.exists(settings_path()) ?? true)
     let settings = load_settings()
     Mac.start()
@@ -299,6 +318,7 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                     if session.is_none() { notice("${LANGS[n].name} didn't download. Still using ${LANGS[lang].name}") }
                     if Mac.form_open() { show_settings(settings, lang, mics) }
                 }
+                .Set(.Hooks, _) => open_hooks()
                 .Set(.Login, on) => Mac.set_login(on != 0)
                 .Access | .Set(.Pasting, _) => Mac.ask_paste()
                 .Set(f, v) => {
@@ -333,9 +353,11 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                     hear(mut speech, Tiny.finish(s))
                     Tiny.close(s)
                     session = .None
-                    last = speech.text()
+                    let problem = ""
+                    last = run_hooks(hooks_dir(), LANGS[lang].code, speech.text(), mut problem)
                     Mac.can_copy(!last.is_empty())
                     deliver(if settings.space && !last.is_empty() { "$last " } else { last.clone() })
+                    if !problem.is_empty() { notice(problem) }
                 }
             }
         }
@@ -363,7 +385,7 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process } {
     provide { Mac, Tiny } {
         try {
             let args = std.os.args()

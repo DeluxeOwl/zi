@@ -1,0 +1,125 @@
+/// Hooks: programs that get the finished text on stdin and print what should be pasted instead.
+/// They run in the order of their names, each on what the one before it printed.
+namespace zi
+
+const HOOK_SECONDS: u64 = 30
+
+const HOOKS_README: str = """
+    Zi hooks
+
+    Every executable file in this folder changes the text before it's pasted.
+
+    - The text comes in on stdin. What the hook prints is pasted; printing nothing pastes nothing.
+    - The first argument is the language, such as "ro" or "en".
+    - Hooks run in the order of their names (10-first, 20-second), each on what the last one printed.
+    - A hook that fails, or takes longer than 30 seconds, is skipped.
+    - Programs outside /usr/bin and /bin need their full path, such as /opt/homebrew/bin/jq.
+
+    Example, saved as 10-shout and made executable with: chmod +x 10-shout
+
+    #!/bin/bash
+    tr a-z A-Z
+    """
+
+/// Why a hook's output wasn't used.
+struct BadHook { why: str }
+
+/// The executable files in `dir`, in the order they run.
+fn list_hooks(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let runs = match e.kind {
+            .Symlink => true
+            .File => if (try std.sys.Fs.stat("$dir/${e.name}")).ok() is .Some(s) { (s.mode & 73) != 0 } else { false } // any x bit
+            _ => false
+        }
+        if runs { names.push(e.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+fn run_hook(path: str, lang: str, text: str) -> str needs { std.sys.Process } fails { BadHook } {
+    let cmd = std.sys.command(path)
+    cmd.args.push(lang.clone())
+    cmd.timeout_ns = HOOK_SECONDS * 1000000000
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        // A hook may finish without reading its input.
+        child.write_all("$text\n") ?? ()
+        let out = std.sys.IoChild.close(move child)?
+        if out.timed_out { fail BadHook { why: "took too long" } }
+        let ok = if out.status is .Code { code } { code == 0 } else { false }
+        if !ok { fail BadHook { why: "failed" } }
+        // `echo` ends with a newline that nobody dictated.
+        if out.stdout.ends_with("\n") { out.stdout[0..out.stdout.len() - 1].clone() } else { out.stdout.clone() }
+    } catch {
+        std.sys.IoError { .. } => fail BadHook { why: "couldn't run" }
+        BadHook { why } => fail BadHook { why }
+    }
+}
+
+/// `text` after every hook in `dir`. `problem` says which hooks were skipped, a line each.
+fn run_hooks(dir: str, lang: str, text: str, mut problem: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let now = text.clone()
+    let names = list_hooks(dir)
+    for name in names {
+        if now.is_empty() { break }
+        let next = run_hook("$dir/$name", lang, now) catch { BadHook { why } => {
+            if !problem.is_empty() { problem.push("\n") }
+            problem.push("Hook $name $why, so it was skipped")
+            continue
+        } }
+        now = next
+    }
+    now
+}
+
+priv fn write_hook(path: str, body: str, mode: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.write_text(path, "#!/bin/bash\n$body\n")?
+    let c = std.sys.command("/bin/chmod")
+    c.args.push(mode.clone())
+    c.args.push(path.clone())
+    let _ = std.sys.Process.run(c)?
+}
+
+test "hooks run in order, and a broken one is skipped" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("zi-hooks")?
+        let dir = t.path()
+        defer t.close_quiet()
+        write_hook("$dir/20-end", "sed 's/$$/!/'", "755")?
+        write_hook("$dir/10-upper", "tr a-z A-Z", "755")?
+        write_hook("$dir/15-broken", "echo nonsense; exit 3", "755")?
+        write_hook("$dir/12-language", "echo \"$$(cat) [$$1]\"", "755")?
+        write_hook("$dir/30-off", "echo no", "644")?
+        let problem = ""
+        assert list_hooks(dir).len() == 4
+        assert run_hooks(dir, "ro", "salut", mut problem) == "SALUT [ro]!"
+        assert problem == "Hook 15-broken failed, so it was skipped"
+    }
+}
+
+test "a hook that ignores its input can drop the text, and no folder means no hooks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("zi-hooks")?
+        let dir = t.path()
+        defer t.close_quiet()
+        write_hook("$dir/quiet", "exit 0", "755")?
+        let problem = ""
+        assert run_hooks(dir, "ro", "salut", mut problem) == ""
+        assert run_hooks("$dir/nope", "ro", "salut", mut problem) == "salut"
+        assert problem.is_empty()
+    }
+}
+
+test "the diacritics hook changes Romanian and nothing else" {
+    provide { std.sys.Host } {
+        let problem = ""
+        assert run_hooks("hooks", "ro", "Știință, ȚARĂ, în pâine, ÎNTÂI, şi ţuică, café.", mut problem) == "Stiinta, TARA, in paine, INTAI, si tuica, cafe."
+        assert run_hooks("hooks", "de", "Schöne Grüße", mut problem) == "Schöne Grüße"
+        assert problem.is_empty()
+    }
+}

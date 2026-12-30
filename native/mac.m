@@ -800,6 +800,10 @@ void mac_download(const uint8_t *url, size_t un, const uint8_t *sha, size_t sn, 
     }
 }
 
+void mac_open(const uint8_t *path, size_t n) {
+    @autoreleasepool { [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:text_of(path, n)]]; }
+}
+
 // ---- output --------------------------------------------------------------------------------
 
 void mac_copy(const uint8_t *text, size_t n) {
