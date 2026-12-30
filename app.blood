@@ -1,0 +1,77 @@
+/// What Zi does with each key press. Nothing here touches macOS, so tests can run it.
+namespace zi
+
+/// A press shorter than this is a slip, not dictation.
+const SLIP: f64 = 0.3
+
+@derive(Copy, Eq)
+enum Event { Down, Up, Cancel, CopyLast, Login, Access, Quit }
+
+/// The numbers match the `EV_` ones in native/mac.m.
+fn Event.of_code(code: i32) -> Option<Event> {
+    match code {
+        1 => .Some(.Down)
+        2 => .Some(.Up)
+        3 => .Some(.Cancel)
+        4 => .Some(.CopyLast)
+        5 => .Some(.Login)
+        6 => .Some(.Access)
+        7 => .Some(.Quit)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+enum Phase { Idle, Recording(f64) }
+
+@derive(Copy, Eq)
+enum Step { Nothing, Start, Finish, Discard }
+
+/// Hold to talk: down starts, up finishes, Escape throws it away.
+fn Phase.on(mut p: Phase, e: Event, at: f64) -> Step {
+    match (p, e) {
+        (.Idle, .Down) => {
+            p = .Recording(at)
+            .Start
+        }
+        (.Recording(since), .Up) => {
+            p = .Idle
+            if at - since < SLIP { .Discard } else { .Finish }
+        }
+        (.Recording(_), .Cancel) => {
+            p = .Idle
+            .Discard
+        }
+        _ => .Nothing
+    }
+}
+
+/// The end of a long text, for the overlay.
+fn tail_of(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let from = text.floor_char_boundary(text.len() - most)
+    let at = text.find_from(" ", from) ?? from
+    "…${text[at..]}"
+}
+
+test "hold, speak, release" {
+    let p: Phase = .Idle
+    assert p.on(.Down, 1.0) == .Start
+    assert p.on(.Up, 4.0) == .Finish
+    assert p == .Idle
+}
+
+test "a slip and Escape both throw the recording away" {
+    let p: Phase = .Idle
+    assert p.on(.Down, 1.0) == .Start
+    assert p.on(.Up, 1.1) == .Discard
+    assert p.on(.Down, 2.0) == .Start
+    assert p.on(.Cancel, 5.0) == .Discard
+    assert p.on(.Up, 6.0) == .Nothing
+}
+
+test "a long text keeps its end and never splits a letter" {
+    assert tail_of("scurt", 10) == "scurt"
+    assert tail_of("unu doi trei patru", 11) == "… trei patru"
+    assert tail_of("șșșșșșșș", 5).starts_with("…")
+}

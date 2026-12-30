@@ -1,0 +1,15 @@
+Package {
+    name: "zi"
+    version: "0.1.0"
+    entry: "zi.main"
+    ffi: Ffi {
+        symbols: ["tinyasr_*", "mac_*"]
+        macos: Link {
+            c_sources: ["native/mac.m"]
+            c_flags: ["-fobjc-arc"]
+            lib_dirs: ["vendor/lib"]
+            libs: ["tinyasr"]
+            frameworks: ["AppKit", "Carbon", "AudioToolbox", "CoreAudio", "AVFoundation", "ServiceManagement"]
+        }
+    }
+}

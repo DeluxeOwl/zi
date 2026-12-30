@@ -1,0 +1,217 @@
+/// Zi: hold Option+Space, speak Romanian, release, and the text lands where the cursor is.
+/// `zi file.wav` prints what's said in a file instead.
+namespace zi
+
+extern service Mac {
+    fn resource(name: [u8], mut out: [u8]) -> std.ffi.CSize = "mac_resource"
+    fn audio_load(path: [u8]) -> i32 = "mac_audio_load"
+    fn audio_read(mut out: [f32]) -> std.ffi.CSize = "mac_audio_read"
+    fn mic_permission() -> i32 = "mac_mic_permission"
+    fn mic_ask() = "mac_mic_ask"
+    fn mic_start() -> i32 = "mac_mic_start"
+    fn mic_stop(tail: f64) = "mac_mic_stop"
+    fn start() = "mac_app_start"
+    fn hotkey() -> i32 = "mac_hotkey"
+    fn escape(on: bool) = "mac_escape"
+    fn wait(seconds: f64) = "mac_wait"
+    fn event(mut at: f64) -> i32 = "mac_event"
+    fn icon(recording: bool) = "mac_icon"
+    fn can_copy(on: bool) = "mac_can_copy"
+    fn toggle_login() = "mac_toggle_login"
+    fn can_paste() -> bool = "mac_can_paste"
+    fn ask_paste() = "mac_ask_paste"
+    fn overlay(text: [u8], dim: bool) = "mac_overlay"
+    fn overlay_hide(seconds: f64) = "mac_overlay_hide"
+    fn copy(text: [u8]) = "mac_copy"
+    fn paste(text: [u8]) = "mac_paste"
+}
+
+/// Why Zi can't go on, in words for the person using it.
+@derive(Show)
+struct Stop { why: str }
+
+fn resource(name: str) -> str needs { Mac } fails { Stop } {
+    let buf: Vec<u8> = Vec.filled(4096, 0)
+    let n = Mac.resource(name, mut buf).to_u64()
+    if n == 0 { fail Stop { why: "$name is missing from the app" } }
+    std.text.from_utf8_slice(buf[0..n]) catch { _ => fail Stop { why: "unreadable path to $name" } }
+}
+
+fn load_models() -> Models needs { Mac, Tiny } fails { Stop } {
+    let asr = resource("ro-sq.tzf")?
+    let vad = resource("silero_vad.onnx")?
+    let err: Vec<u8> = Vec.filled(256, 0)
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(asr) catch { _ => fail Stop { why: "bad model path" } }
+        let v = std.ffi.CStr.from_str(vad) catch { _ => fail Stop { why: "bad model path" } }
+        let .Some(m) = Tiny.load(a, v, mut err) else { fail Stop { why: "the Romanian model didn't load" } }
+        Tiny.threads(m, 4)
+        m
+    }
+}
+
+fn open_session(m: Models) -> Session needs { Tiny } fails { Stop } {
+    let err: Vec<u8> = Vec.filled(256, 0)
+    let .Some(s) = Tiny.open(m, c"ro", 0, 0, 0, mut err) else { fail Stop { why: "the model refused Romanian" } }
+    s
+}
+
+fn hear(mut speech: Speech, json: Option<std.ffi.CStr>) {
+    let .Some(c) = json else { return }
+    let text = c.to_str() ?? "[]"
+    speech.hear(text) ?? ()
+}
+
+/// Hands tinyasr everything recorded since the last call.
+fn drain(s: Session, mut speech: Speech, mut buf: Vec<f32>) needs { Mac, Tiny } {
+    loop {
+        let n = Mac.audio_read(mut buf).to_u64()
+        if n == 0 { break }
+        hear(mut speech, Tiny.push(s, buf[0..n]))
+    }
+}
+
+fn transcribe(path: str) -> str needs { Mac, Tiny } fails { Stop } {
+    let m = load_models()?
+    if Mac.audio_load(path) != 0 { fail Stop { why: "can't read $path" } }
+    let s = open_session(m)?
+    let speech = Speech.new()
+    let buf: Vec<f32> = Vec.filled(5120, 0.0)
+    drain(s, mut speech, mut buf)
+    hear(mut speech, Tiny.finish(s))
+    Tiny.close(s)
+    speech.text()
+}
+
+/// Shows `text` for a few seconds.
+fn notice(text: str) needs { Mac } {
+    Mac.overlay(text, true)
+    Mac.overlay_hide(4.0)
+}
+
+fn start_recording(m: Models) -> Option<Session> needs { Mac, Tiny } {
+    match Mac.mic_permission() {
+        0 => {
+            Mac.mic_ask()
+            return .None
+        }
+        1 => {
+            notice("Allow the microphone: System Settings › Privacy & Security › Microphone")
+            return .None
+        }
+        _ => {}
+    }
+    let s = open_session(m) catch { Stop { why } => {
+        notice(why)
+        return .None
+    } }
+    if Mac.mic_start() != 0 {
+        Tiny.close(s)
+        notice("The microphone didn't start")
+        return .None
+    }
+    Mac.escape(true)
+    Mac.icon(true)
+    Mac.overlay("Ascult…", true)
+    .Some(s)
+}
+
+fn stop_recording(tail: f64) needs { Mac } {
+    Mac.mic_stop(tail)
+    Mac.escape(false)
+    Mac.icon(false)
+}
+
+/// Puts the text where the cursor is, or on the clipboard while pasting isn't allowed yet.
+fn deliver(text: str) needs { Mac } {
+    if text.is_empty() {
+        Mac.overlay_hide(0.0)
+    } else if Mac.can_paste() {
+        Mac.overlay_hide(0.0)
+        Mac.paste(text)
+    } else {
+        Mac.copy(text)
+        notice("Copied. To paste automatically, allow Zi under Accessibility")
+        Mac.ask_paste()
+    }
+}
+
+fn run_app() needs { Mac, Tiny } fails { Stop } {
+    Mac.start()
+    Mac.icon(false)
+    let m = load_models()?
+    if Mac.hotkey() != 0 { notice("Another app is using Option+Space") }
+    if Mac.mic_permission() == 0 { Mac.mic_ask() }
+
+    let phase: Phase = .Idle
+    let session: Option<Session> = .None
+    let speech = Speech.new()
+    let last = ""
+    let buf: Vec<f32> = Vec.filled(5120, 0.0)
+
+    while true {
+        Mac.wait(if session.is_some() { 0.08 } else { 3600.0 })
+        let at: f64 = 0.0
+        while Event.of_code(Mac.event(mut at)) is .Some(e) {
+            match e {
+                .CopyLast => Mac.copy(last)
+                .Login => Mac.toggle_login()
+                .Access => Mac.ask_paste()
+                .Quit => {
+                    Mac.mic_stop(0.0)
+                    return
+                }
+                .Down | .Up | .Cancel => {}
+            }
+            match phase.on(e, at) {
+                .Nothing => {}
+                .Start => {
+                    speech = Speech.new()
+                    session = start_recording(m)
+                    if session.is_none() { phase = .Idle }
+                }
+                .Discard => if session is .Some(s) {
+                    stop_recording(0.0)
+                    Tiny.close(s)
+                    session = .None
+                    Mac.overlay_hide(0.0)
+                }
+                .Finish => if session is .Some(s) {
+                    stop_recording(0.15)
+                    drain(s, mut speech, mut buf)
+                    hear(mut speech, Tiny.finish(s))
+                    Tiny.close(s)
+                    session = .None
+                    last = speech.text()
+                    Mac.can_copy(!last.is_empty())
+                    deliver(last)
+                }
+            }
+        }
+        if session is .Some(s) {
+            drain(s, mut speech, mut buf)
+            let text = speech.text()
+            if !text.is_empty() { Mac.overlay(tail_of(text, 280), false) }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    provide { Mac, Tiny } {
+        try {
+            let args = std.os.args()
+            if args.len() == 0 {
+                run_app()?
+            } else {
+                for path in args { std.sys.Stdio.write_out("${transcribe(path)?}\n")? }
+            }
+            0
+        } catch {
+            Stop { why } => {
+                std.sys.Stdio.eprintln("zi: $why")
+                1
+            }
+            std.sys.IoError { .. } => 1
+        }
+    }
+}

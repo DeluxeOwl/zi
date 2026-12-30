@@ -1,0 +1,5 @@
+dist/
+vendor/lib/
+vendor/tinyasr/target/
+.DS_Store
+*.dSYM/

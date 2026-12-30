@@ -1,0 +1,83 @@
+/// tinyasr, with the Romanian model: samples in, text out.
+namespace zi
+
+@repr(transparent) struct Models { priv raw: u64 }
+@repr(transparent) struct Session { priv raw: u64 }
+
+extern service Tiny {
+    fn load(asr: std.ffi.CStr, vad: std.ffi.CStr, mut err: [u8]) -> Option<Models> = "tinyasr_load_file"
+    fn threads(m: Models, n: u32) = "tinyasr_set_threads"
+    fn open(m: Models, lang: std.ffi.CStr, clock: u64, beam: u32, low_cpu: i32, mut err: [u8]) -> Option<Session> = "tinyasr_session_new"
+    fn push(s: Session, pcm: [f32]) -> Option<std.ffi.CStr> = "tinyasr_session_push"
+    fn finish(s: Session) -> Option<std.ffi.CStr> = "tinyasr_session_finish"
+    fn close(s: Session) = "tinyasr_session_free"
+}
+
+@derive(std.Json)
+struct Word { text: str, join: bool = false }
+
+/// One entry of tinyasr's JSON. Which lists are filled depends on `type`.
+@derive(std.Json)
+struct Heard {
+    @std.Json(rename: "type") kind: str
+    words: Vec<Word> = []
+    open: Vec<Word> = []
+    tail: Vec<Word> = []
+}
+
+/// What has been said so far: `done` never changes, `draft` still can.
+struct Speech { done: str, draft: str }
+
+fn Speech.new() -> Speech { Speech { done: "", draft: "" } }
+
+fn add_words(mut out: str, words: [Word]) {
+    for w in words {
+        if !out.is_empty() && !w.join { out.push(" ") }
+        out.push(w.text)
+    }
+}
+
+fn Speech.hear(mut s: Speech, json: str) fails { std.json.Bad } {
+    let heard = std.json.decode<Vec<Heard>>(json)?
+    for h in heard {
+        match h.kind {
+            "commit" => {
+                add_words(mut s.done, h.words)
+                s.draft = ""
+            }
+            "replace" => {
+                s.done = ""
+                add_words(mut s.done, h.words)
+                s.draft = ""
+            }
+            "partial" => {
+                s.draft = ""
+                add_words(mut s.draft, h.open)
+                add_words(mut s.draft, h.tail)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn Speech.text(s: Speech) -> str {
+    if s.done.is_empty() { return s.draft.clone() }
+    if s.draft.is_empty() { return s.done.clone() }
+    "${s.done} ${s.draft}"
+}
+
+test "drafts are replaced and commits stay" {
+    let s = Speech.new()
+    s.hear(r#"[{"type":"partial","open":[{"text":"Bună","start":0.1,"end":0.3}],"tail":[{"text":"zi","start":0.3,"end":0.5}]}]"#)?
+    assert s.text() == "Bună zi"
+    s.hear(r#"[{"type":"commit","words":[{"text":"Bună","start":0.1,"end":0.3},{"text":"ziua.","start":0.3,"end":0.6}]},{"type":"eou","at":1.2,"p":0.98}]"#)?
+    assert s.text() == "Bună ziua."
+    s.hear(r#"[{"type":"partial","open":[],"tail":[{"text":"Ce","start":2.0,"end":2.1}]}]"#)?
+    assert s.text() == "Bună ziua. Ce"
+}
+
+test "a joined word gets no space" {
+    let s = Speech.new()
+    s.hear(r#"[{"type":"commit","words":[{"text":"într","start":0.0,"end":0.1},{"text":"-un","start":0.1,"end":0.2,"join":true}]}]"#)?
+    assert s.text() == "într-un"
+}
