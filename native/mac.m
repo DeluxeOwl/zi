@@ -435,14 +435,14 @@ static NSView *glass_around(NSView *content, CGFloat radius) {
     return v;
 }
 
-// Dark or light glass, whatever is behind it. The regular style ignores its tint in windows that
-// aren't active, which the overlay never is, and then white words on a white page are unreadable.
+// Dark or light glass, whatever is behind it. Regular glass blurs best, but ignores its tint in a
+// window that isn't active. The overlay never is, so there it's clear glass, which blurs too then.
 static void set_glass_look(NSWindow *w, NSView *v) {
     w.appearance = [NSAppearance appearanceNamed:g_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     if (@available(macOS 26.0, *)) {
         if (![v isKindOfClass:NSGlassEffectView.class]) return;
         NSGlassEffectView *g = (NSGlassEffectView *)v;
-        g.style = NSGlassEffectViewStyleClear;
+        g.style = w == g_window ? NSGlassEffectViewStyleRegular : NSGlassEffectViewStyleClear;
         g.tintColor = [NSColor colorWithWhite:g_light ? 1 : 0 alpha:0.55];
     }
 }
