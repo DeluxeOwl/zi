@@ -17,6 +17,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build zi.main -o "$app/Contents/MacOS/zi"
 cp Info.plist "$app/Contents/"
 cp models/ro-sq.tzf models/silero_vad.onnx assets/Zi.icns "$app/Contents/Resources/"
+cp vendor/tinyasr/LICENSE "$app/Contents/Resources/LICENSE-tinyasr"
+cp models/LICENSE-silero-vad "$app/Contents/Resources/"
 
 if [ -n "${ZI_SIGN:-}" ]; then
   # For other people's Macs: notarization wants the hardened runtime and a timestamp.
