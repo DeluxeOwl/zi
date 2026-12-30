@@ -50,13 +50,12 @@ fn run_hook(path: str, lang: str, text: str) -> str needs { std.sys.Process } fa
         // A hook may finish without reading its input.
         child.write_all("$text\n") ?? ()
         let out = std.sys.IoChild.close(move child)?
-        if out.timed_out { fail BadHook { why: "took too long" } }
         let ok = if out.status is .Code { code } { code == 0 } else { false }
         if !ok { fail BadHook { why: "failed" } }
         // `echo` ends with a newline that nobody dictated.
         if out.stdout.ends_with("\n") { out.stdout[0..out.stdout.len() - 1].clone() } else { out.stdout.clone() }
     } catch {
-        std.sys.IoError { .. } => fail BadHook { why: "couldn't run" }
+        std.sys.IoError { kind, .. } => fail BadHook { why: if kind is .TimedOut { "took too long" } else { "couldn't run" } }
         BadHook { why } => fail BadHook { why }
     }
 }
