@@ -3,6 +3,8 @@ namespace zi
 
 @derive(std.Json, Eq)
 struct Settings {
+    /// A code from `LANGS`.
+    lang: str = "ro"
     /// A macOS key code and Carbon modifiers: Option+Space.
     key: u32 = 49
     mods: u32 = 2048
@@ -22,9 +24,9 @@ fn Settings.new() -> Settings { Settings {} }
 
 /// A row in the settings window. Its number travels through native/mac.m and back.
 @derive(Copy, Eq)
-enum Field { Shortcut, Mode, Mic, Words, Position, Glass, Space, Login, Pasting }
+enum Field { Shortcut, Mode, Mic, Words, Position, Glass, Space, Login, Pasting, Language }
 
-const FIELDS: [Field; 9] = [.Shortcut, .Mode, .Mic, .Words, .Position, .Glass, .Space, .Login, .Pasting]
+const FIELDS: [Field; 10] = [.Shortcut, .Mode, .Mic, .Words, .Position, .Glass, .Space, .Login, .Pasting, .Language]
 
 fn Field.id(f: Field) -> i32 {
     for i in 0..FIELDS.len() {
@@ -59,6 +61,7 @@ fn Settings.set(mut s: Settings, f: Field, value: i32, mics: [Mic]) -> bool {
         .Glass => s.light = on
         .Space => s.space = on
         .Login | .Pasting => return false // macOS keeps these
+        .Language => return false // saved once its pack is there
     }
     true
 }
@@ -73,7 +76,7 @@ fn mic_index(mics: [Mic], uid: str) -> i32 {
 test "every field comes back from its number" {
     for f in FIELDS { assert Field.of_id(f.id()) == .Some(f) }
     assert Field.of_id(-1) == .None
-    assert Field.of_id(9) == .None
+    assert Field.of_id(10) == .None
 }
 
 test "settings survive saving, and an older file gets the defaults" {
@@ -86,5 +89,5 @@ test "settings survive saving, and an older file gets the defaults" {
     assert !s.set(.Login, 1, mics)
     assert std.json.decode<Settings>(std.json.encode(s))? == s
     let old = std.json.decode<Settings>("{\"toggle\":true}")?
-    assert old.toggle && old.key == 49 && old.mic == "builtin"
+    assert old.toggle && old.key == 49 && old.mic == "builtin" && old.lang == "ro"
 }

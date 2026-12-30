@@ -6,7 +6,9 @@
 #import <Carbon/Carbon.h>
 #import <CoreAudio/CoreAudio.h>
 #import <ServiceManagement/ServiceManagement.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <os/lock.h>
+#include <zlib.h>
 
 static NSString *text_of(const uint8_t *s, size_t n) {
     return [[NSString alloc] initWithBytes:s length:n encoding:NSUTF8StringEncoding] ?: @"";
@@ -213,7 +215,7 @@ void mac_mic_ask(void) {
 // ---- events --------------------------------------------------------------------------------
 // The numbers match `Event.of_code` in app.blood.
 
-enum { EV_DOWN = 1, EV_UP, EV_CANCEL, EV_COPY_LAST, EV_SETTINGS, EV_ACCESS, EV_QUIT, EV_FIELD = 100 };
+enum { EV_DOWN = 1, EV_UP, EV_CANCEL, EV_COPY_LAST, EV_SETTINGS, EV_ACCESS, EV_QUIT, EV_LOADING, EV_LOADED, EV_FIELD = 100 };
 static int32_t g_events[64], g_values[64];
 static double g_times[64];
 static unsigned g_head, g_tail;
@@ -703,6 +705,98 @@ void mac_form_show(void) {
         if (first) [g_window center];
         [NSApp activate];
         [g_window makeKeyAndOrderFront:nil];
+    }
+}
+
+bool mac_form_open(void) { return g_window.visible; }
+
+// ---- downloads -----------------------------------------------------------------------------
+// One at a time. Events: EV_LOADING with the percentage, then EV_LOADED with 1 or 0.
+
+// Whether `d` has this git blob hash, which is how the repository it comes from names it.
+static bool is_blob(NSData *d, NSString *sha) {
+    char head[64];
+    int n = snprintf(head, sizeof head, "blob %lu", (unsigned long)d.length) + 1; // with its NUL
+    CC_SHA1_CTX c;
+    unsigned char out[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1_Init(&c);
+    CC_SHA1_Update(&c, head, n);
+    CC_SHA1_Update(&c, d.bytes, (CC_LONG)d.length);
+    CC_SHA1_Final(out, &c);
+    NSMutableString *hex = [NSMutableString new];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) [hex appendFormat:@"%02x", out[i]];
+    return [hex isEqual:sha];
+}
+
+static NSData *gunzip(NSData *d) {
+    z_stream z = {.next_in = (Bytef *)d.bytes, .avail_in = (uInt)d.length};
+    if (inflateInit2(&z, 31) != Z_OK) return nil;
+    NSMutableData *out = [NSMutableData dataWithLength:d.length * 3 / 2];
+    int e;
+    do {
+        if (z.total_out == out.length) out.length *= 2;
+        z.next_out = (Bytef *)out.mutableBytes + z.total_out;
+        z.avail_out = (uInt)(out.length - z.total_out);
+        e = inflate(&z, Z_NO_FLUSH);
+    } while (e == Z_OK);
+    out.length = z.total_out;
+    inflateEnd(&z);
+    return e == Z_STREAM_END ? out : nil;
+}
+
+@interface ZiDownload : NSObject <NSURLSessionDownloadDelegate>
+@property (copy) NSString *sha, *path;
+@property int percent;
+@property bool saved;
+@end
+
+static ZiDownload *g_download;
+static NSURLSession *g_session;
+
+@implementation ZiDownload
+// Called off the main thread; a cancelled download has nothing more to say.
+- (void)tell:(int32_t)event value:(int32_t)value {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_download == self) push_event(event, mac_now(), value);
+    });
+}
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didWriteData:(int64_t)n
+    totalBytesWritten:(int64_t)done totalBytesExpectedToWrite:(int64_t)all {
+    int p = all > 0 ? (int)(done * 100 / all) : 0;
+    if (p == self.percent) return;
+    self.percent = p;
+    [self tell:EV_LOADING value:p];
+}
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didFinishDownloadingToURL:(NSURL *)at {
+    NSData *d = [NSData dataWithContentsOfURL:at];
+    if (!d || !is_blob(d, self.sha)) return;
+    NSData *model = gunzip(d);
+    [NSFileManager.defaultManager createDirectoryAtPath:self.path.stringByDeletingLastPathComponent
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    self.saved = model && [model writeToFile:self.path atomically:YES];
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    [self tell:EV_LOADED value:self.saved];
+}
+@end
+
+void mac_download_cancel(void) {
+    [g_session invalidateAndCancel];
+    g_session = nil;
+    g_download = nil;
+}
+
+// Downloads a .gz, checks its hash and unpacks it to `to`.
+void mac_download(const uint8_t *url, size_t un, const uint8_t *sha, size_t sn, const uint8_t *to, size_t tn) {
+    @autoreleasepool {
+        mac_download_cancel();
+        g_download = [ZiDownload new];
+        g_download.sha = text_of(sha, sn);
+        g_download.path = text_of(to, tn);
+        g_session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration
+                                                  delegate:g_download delegateQueue:nil];
+        [[g_session downloadTaskWithURL:[NSURL URLWithString:text_of(url, un)]] resume];
+        [g_session finishTasksAndInvalidate];
     }
 }
 

@@ -1,0 +1,176 @@
+/// The languages tinyasr knows. Each belongs to a pack: one model file for a few languages.
+/// Romanian's pack is inside the app; the others are downloaded when they're picked.
+namespace zi
+
+struct Lang { code: str, name: str, pack: str }
+
+struct Pack { name: str, sha: str }
+
+const BUNDLED: str = "ro-sq"
+
+/// The tinyasr version in vendor/tinyasr (its COMMIT file), so the packs always fit the code.
+const PACKS_AT: str = "https://raw.githubusercontent.com/dkaraush/tinyasr/c2e03f26442ab2e4b9e14c3919a85eede2f86d84/models"
+
+/// In the order of the menu.
+const LANGS: [Lang; 94] = [
+    Lang { code: "af", name: "Afrikaans", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "sq", name: "Albanian", pack: "ro-sq" },
+    Lang { code: "am", name: "Amharic", pack: "am" },
+    Lang { code: "ar", name: "Arabic", pack: "ar" },
+    Lang { code: "ar-DZ", name: "Arabic (Algeria)", pack: "ar" },
+    Lang { code: "ar-EG", name: "Arabic (Egypt)", pack: "ar" },
+    Lang { code: "ar-Gulf", name: "Arabic (Gulf)", pack: "ar" },
+    Lang { code: "ar-IQ", name: "Arabic (Iraq)", pack: "ar" },
+    Lang { code: "ar-Levantine", name: "Arabic (Levant)", pack: "ar" },
+    Lang { code: "ar-LY", name: "Arabic (Libya)", pack: "ar" },
+    Lang { code: "ar-MR", name: "Arabic (Mauritania)", pack: "ar" },
+    Lang { code: "ar-MA", name: "Arabic (Morocco)", pack: "ar" },
+    Lang { code: "ar-SD", name: "Arabic (Sudan)", pack: "ar" },
+    Lang { code: "ar-TN", name: "Arabic (Tunisia)", pack: "ar" },
+    Lang { code: "ar-YE", name: "Arabic (Yemen)", pack: "ar" },
+    Lang { code: "hy", name: "Armenian", pack: "ka-hy" },
+    Lang { code: "as", name: "Assamese", pack: "gu-bn-pa-si-or-as" },
+    Lang { code: "az", name: "Azerbaijani", pack: "tr-az" },
+    Lang { code: "ba", name: "Bashkir", pack: "tt-ba" },
+    Lang { code: "be", name: "Belarusian", pack: "be" },
+    Lang { code: "bn", name: "Bengali", pack: "bn" },
+    Lang { code: "bs", name: "Bosnian", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "bg", name: "Bulgarian", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "my", name: "Burmese", pack: "my" },
+    Lang { code: "yue", name: "Cantonese", pack: "yue" },
+    Lang { code: "zh-Hans", name: "Chinese (Simplified)", pack: "zh" },
+    Lang { code: "zh-Hant", name: "Chinese (Traditional)", pack: "zh" },
+    Lang { code: "hr", name: "Croatian", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "cs", name: "Czech", pack: "pl-cs-sk" },
+    Lang { code: "da", name: "Danish", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "nl", name: "Dutch", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "en", name: "English", pack: "en-ru-uk" },
+    Lang { code: "et", name: "Estonian", pack: "hu-fi-et" },
+    Lang { code: "fi", name: "Finnish", pack: "hu-fi-et" },
+    Lang { code: "fr", name: "French", pack: "fr-de" },
+    Lang { code: "ka", name: "Georgian", pack: "ka-hy" },
+    Lang { code: "de", name: "German", pack: "fr-de" },
+    Lang { code: "el", name: "Greek", pack: "el" },
+    Lang { code: "gu", name: "Gujarati", pack: "gu-bn-pa-si-or-as" },
+    Lang { code: "he", name: "Hebrew", pack: "he" },
+    Lang { code: "hi", name: "Hindi", pack: "hi-mr-ur" },
+    Lang { code: "hi-Deva", name: "Hindi (Devanagari only)", pack: "hi-mr-ur" },
+    Lang { code: "hu", name: "Hungarian", pack: "hu-fi-et" },
+    Lang { code: "is", name: "Icelandic", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "id", name: "Indonesian", pack: "id-ms" },
+    Lang { code: "it", name: "Italian", pack: "en-es-it-pt" },
+    Lang { code: "ja", name: "Japanese", pack: "ja" },
+    Lang { code: "ja-Hira", name: "Japanese (Hiragana)", pack: "ja" },
+    Lang { code: "ja-Kana", name: "Japanese (Katakana)", pack: "ja" },
+    Lang { code: "kn", name: "Kannada", pack: "ta-te-kn-ml" },
+    Lang { code: "kk", name: "Kazakh", pack: "kk-ky" },
+    Lang { code: "km", name: "Khmer", pack: "en-km" },
+    Lang { code: "ko", name: "Korean", pack: "ko" },
+    Lang { code: "ku-Kurmanji", name: "Kurdish (Kurmanji)", pack: "ku" },
+    Lang { code: "ku-Sorani", name: "Kurdish (Sorani)", pack: "ku" },
+    Lang { code: "ky", name: "Kyrgyz", pack: "kk-ky" },
+    Lang { code: "lo", name: "Lao", pack: "th-lo" },
+    Lang { code: "lv", name: "Latvian", pack: "lt-lv" },
+    Lang { code: "lt", name: "Lithuanian", pack: "lt-lv" },
+    Lang { code: "mk", name: "Macedonian", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "ms", name: "Malay", pack: "id-ms" },
+    Lang { code: "ml", name: "Malayalam", pack: "ta-te-kn-ml" },
+    Lang { code: "mr", name: "Marathi", pack: "hi-mr-ur" },
+    Lang { code: "mr-Deva", name: "Marathi (Devanagari only)", pack: "hi-mr-ur" },
+    Lang { code: "mn", name: "Mongolian", pack: "mn" },
+    Lang { code: "no-Bokmål", name: "Norwegian (Bokmål)", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "no-Nynorsk", name: "Norwegian (Nynorsk)", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "or", name: "Odia", pack: "gu-bn-pa-si-or-as" },
+    Lang { code: "fa", name: "Persian", pack: "fa" },
+    Lang { code: "pl", name: "Polish", pack: "pl-cs-sk" },
+    Lang { code: "pt", name: "Portuguese", pack: "en-es-it-pt" },
+    Lang { code: "pa", name: "Punjabi", pack: "gu-bn-pa-si-or-as" },
+    Lang { code: "ro", name: "Romanian", pack: "ro-sq" },
+    Lang { code: "ru", name: "Russian", pack: "en-ru-uk" },
+    Lang { code: "sr", name: "Serbian (Cyrillic)", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "sr_latn", name: "Serbian (Latin)", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "si", name: "Sinhala", pack: "gu-bn-pa-si-or-as" },
+    Lang { code: "sk", name: "Slovak", pack: "pl-cs-sk" },
+    Lang { code: "sl", name: "Slovenian", pack: "bg-sr-hr-bs-sl-mk" },
+    Lang { code: "es", name: "Spanish", pack: "en-es-it-pt" },
+    Lang { code: "sv", name: "Swedish", pack: "nl-sv-no-da-is-af" },
+    Lang { code: "tg", name: "Tajik", pack: "tg" },
+    Lang { code: "ta", name: "Tamil", pack: "ta-te-kn-ml" },
+    Lang { code: "tt", name: "Tatar", pack: "tt-ba" },
+    Lang { code: "te", name: "Telugu", pack: "ta-te-kn-ml" },
+    Lang { code: "th", name: "Thai", pack: "th-lo" },
+    Lang { code: "tr", name: "Turkish", pack: "tr-az" },
+    Lang { code: "tk", name: "Turkmen", pack: "tk" },
+    Lang { code: "uk", name: "Ukrainian", pack: "en-ru-uk" },
+    Lang { code: "ur", name: "Urdu", pack: "hi-mr-ur" },
+    Lang { code: "uz-Latn", name: "Uzbek (Latin)", pack: "uz" },
+    Lang { code: "uz-Cyrl", name: "Uzbek (Cyrillic)", pack: "uz" },
+    Lang { code: "uz-Latin-Russian", name: "Uzbek (mixed with Russian)", pack: "uz" },
+    Lang { code: "vi", name: "Vietnamese", pack: "vi" },
+]
+
+/// Each pack's git blob hash at `PACKS_AT`, which a download has to match.
+const PACKS: [Pack; 37] = [
+    Pack { name: "am", sha: "16a7dd25be899759c681947841406842d7687f32" },
+    Pack { name: "ar", sha: "e5b5af55e1ffcb6a8810ac80c3f84070c519e02d" },
+    Pack { name: "be", sha: "4511fad2161cfce94c09f848f9a7ce9930f0c2af" },
+    Pack { name: "bg-sr-hr-bs-sl-mk", sha: "b9ac452fb4267758da0232cb4420d6fa2fa7e804" },
+    Pack { name: "bn", sha: "ee34ebaeaf5d2688142e9a1fb9daab21744f19a0" },
+    Pack { name: "el", sha: "5818dac493899ecc51719473660717419e3ff072" },
+    Pack { name: "en-es-it-pt", sha: "fa7fd4dd5521159511303a93b307cef17dfbd7b7" },
+    Pack { name: "en-km", sha: "d27d2c9df9ecf6fdb60a7a4f5a08e22a402c2264" },
+    Pack { name: "en-ru-uk", sha: "b3c9fc7d8f0270eaeae847dfb85d43e81450308f" },
+    Pack { name: "fa", sha: "548616f1c77cf1bc24e23b851b1d4f83310f2871" },
+    Pack { name: "fr-de", sha: "12ade73014b8d33d2b7b12fa23b8e8fd5e9180e0" },
+    Pack { name: "gu-bn-pa-si-or-as", sha: "55dd275c1bdfaf5ed1d01f5681bac8d145a0c1f2" },
+    Pack { name: "he", sha: "31950e1a4d12af7f8964f91aefaf7d0b8449eb45" },
+    Pack { name: "hi-mr-ur", sha: "27176a4e7ca0cb5f1b4fe709a5c60c257c372aeb" },
+    Pack { name: "hu-fi-et", sha: "06470ed242f8447ce4fbd9ff5474ab6a1bc18161" },
+    Pack { name: "id-ms", sha: "e62b09365ba24bfeb475a8704dd6c37104669bf6" },
+    Pack { name: "ja", sha: "72c82e4d2acc91d8a00adabec8f50d2e7c1266e4" },
+    Pack { name: "ka-hy", sha: "912d07579523bce90740b97f6c34507873ecd3dd" },
+    Pack { name: "kk-ky", sha: "2c7ee4f5d434a94861f4b47bc2fa406a59605ee1" },
+    Pack { name: "ko", sha: "f9bdfb76ffc02fc10a2ae16b1b759f62f5679b08" },
+    Pack { name: "ku", sha: "de6b8d4792a4e1aaaba0ccf8cc228ff0fa72f65a" },
+    Pack { name: "lt-lv", sha: "86b59bf69fd4cba0d93dbf651f8c6f20320f57d8" },
+    Pack { name: "mn", sha: "a41a44c3da359041fa0ba9e0a9220cd4bd11a799" },
+    Pack { name: "my", sha: "43675ed1906ef782fd3e6638925d9512b7a50d9a" },
+    Pack { name: "nl-sv-no-da-is-af", sha: "3899856af968762647f00c6d296a93497e87b93b" },
+    Pack { name: "pl-cs-sk", sha: "793fdfaa21522e330f0e2d62b8bd8154be4d40df" },
+    Pack { name: "ro-sq", sha: "46092b338d97dc2892daa5025f33ea5ce5cccf6c" },
+    Pack { name: "ta-te-kn-ml", sha: "023013fca051f4992c716fc187a42eb3ffd15deb" },
+    Pack { name: "tg", sha: "4890e8659d226ac50c34392eb592f522c1387aa7" },
+    Pack { name: "th-lo", sha: "63c26a1290c918b402e7cb198f3a9e934bc73ff5" },
+    Pack { name: "tk", sha: "4747052681da3087fc354083ac8924fad98e2e24" },
+    Pack { name: "tr-az", sha: "1aaa2c366bd33dc6d269f126d5704a2b4aecc2c7" },
+    Pack { name: "tt-ba", sha: "a1416247f9cfb009222f5ae4fe6ee2463b132fdb" },
+    Pack { name: "uz", sha: "c401f86636f691edb358866ac1deafed68cc812f" },
+    Pack { name: "vi", sha: "eeb9ddeb0ea627bf6e808eb1381d3c5a2d6fd790" },
+    Pack { name: "yue", sha: "072482a3ba57013df0d1028769ff7af8dfa1e42d" },
+    Pack { name: "zh", sha: "ba43ae0609a817720c61a403bf7f7dd3039740b4" },
+]
+
+/// Where `code` is in `LANGS`; Romanian for one that isn't there.
+fn lang_index(code: str) -> u64 {
+    let romanian: u64 = 0
+    for i in 0..LANGS.len() {
+        if LANGS[i].code == code { return i }
+        if LANGS[i].code == "ro" { romanian = i }
+    }
+    romanian
+}
+
+fn pack_sha(name: str) -> str {
+    for p in PACKS {
+        if p.name == name { return p.sha.clone() }
+    }
+    ""
+}
+
+test "every language has a pack to download" {
+    for l in LANGS {
+        assert pack_sha(l.pack).len() == 40
+        assert LANGS[lang_index(l.code)].name == l.name
+    }
+    assert LANGS[lang_index("nope")].code == "ro"
+}

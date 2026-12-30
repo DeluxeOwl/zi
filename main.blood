@@ -1,4 +1,4 @@
-/// Zi: hold Option+Space, speak Romanian, release, and the text lands where the cursor is.
+/// Zi: hold Option+Space, speak, release, and the text lands where the cursor is.
 /// `zi file.wav` prints what's said in a file instead.
 namespace zi
 
@@ -32,6 +32,9 @@ extern service Mac {
     fn form_shortcut(id: i32, label: [u8], key: u32, mods: u32) = "mac_form_shortcut"
     fn form_button(id: i32, label: [u8], title: [u8]) = "mac_form_button"
     fn form_show() = "mac_form_show"
+    fn form_open() -> bool = "mac_form_open"
+    fn download(url: [u8], sha: [u8], to: [u8]) = "mac_download"
+    fn download_cancel() = "mac_download_cancel"
     fn copy(text: [u8]) = "mac_copy"
     fn paste(text: [u8]) = "mac_paste"
 }
@@ -47,23 +50,41 @@ fn resource(name: str) -> str needs { Mac } fails { Stop } {
     std.text.from_utf8_slice(buf[0..n]) catch { _ => fail Stop { why: "unreadable path to $name" } }
 }
 
-fn load_models() -> Models needs { Mac, Tiny } fails { Stop } {
-    let asr = resource("ro-sq.tzf")?
+fn data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/Library/Application Support/Zi"
+}
+
+/// Where a pack's model file is, or will be once it's downloaded.
+fn pack_path(pack: str) -> str needs { Mac, std.sys.Env } fails { Stop } {
+    if pack == BUNDLED { resource("$pack.tzf")? } else { "${data_dir()}/models/$pack.tzf" }
+}
+
+fn have_pack(pack: str) -> bool needs { Mac, std.sys.Env, std.sys.Fs } {
+    let path = pack_path(pack) ?? ""
+    !path.is_empty() && (std.sys.Fs.exists(path) ?? false)
+}
+
+fn load_models(pack: str) -> Models needs { Mac, Tiny, std.sys.Env } fails { Stop } {
+    let asr = pack_path(pack)?
     let vad = resource("silero_vad.onnx")?
     let err: Vec<u8> = Vec.filled(256, 0)
     provide { std.mem.Arena } {
         let a = std.ffi.CStr.from_str(asr) catch { _ => fail Stop { why: "bad model path" } }
         let v = std.ffi.CStr.from_str(vad) catch { _ => fail Stop { why: "bad model path" } }
-        let .Some(m) = Tiny.load(a, v, mut err) else { fail Stop { why: "the Romanian model didn't load" } }
+        let .Some(m) = Tiny.load(a, v, mut err) else { fail Stop { why: "the $pack model didn't load" } }
         Tiny.threads(m, 4)
         m
     }
 }
 
-fn open_session(m: Models) -> Session needs { Tiny } fails { Stop } {
+fn open_session(m: Models, lang: str) -> Session needs { Tiny } fails { Stop } {
     let err: Vec<u8> = Vec.filled(256, 0)
-    let .Some(s) = Tiny.open(m, c"ro", 0, 0, 0, mut err) else { fail Stop { why: "the model refused Romanian" } }
-    s
+    provide { std.mem.Arena } {
+        let code = std.ffi.CStr.from_str(lang) catch { _ => fail Stop { why: "bad language" } }
+        let .Some(s) = Tiny.open(m, code, 0, 0, 0, mut err) else { fail Stop { why: "the model doesn't know $lang" } }
+        s
+    }
 }
 
 fn hear(mut speech: Speech, json: Option<std.ffi.CStr>) {
@@ -81,10 +102,12 @@ fn drain(s: Session, mut speech: Speech, mut buf: Vec<f32>) needs { Mac, Tiny } 
     }
 }
 
-fn transcribe(path: str) -> str needs { Mac, Tiny } fails { Stop } {
-    let m = load_models()?
+fn transcribe(path: str) -> str needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let l = LANGS[lang_index(load_settings().lang)]
+    if !have_pack(l.pack) { fail Stop { why: "${l.name} isn't downloaded yet: pick it in Zi's settings" } }
+    let m = load_models(l.pack)?
     if Mac.audio_load(path) != 0 { fail Stop { why: "can't read $path" } }
-    let s = open_session(m)?
+    let s = open_session(m, l.code)?
     let speech = Speech.new()
     let buf: Vec<f32> = Vec.filled(5120, 0.0)
     drain(s, mut speech, mut buf)
@@ -99,7 +122,7 @@ fn notice(text: str) needs { Mac } {
     Mac.overlay_hide(4.0)
 }
 
-fn start_recording(m: Models, mic: str) -> Option<Session> needs { Mac, Tiny } {
+fn start_recording(m: Models, lang: str, mic: str) -> Option<Session> needs { Mac, Tiny } {
     match Mac.mic_permission() {
         0 => {
             Mac.mic_ask()
@@ -111,7 +134,7 @@ fn start_recording(m: Models, mic: str) -> Option<Session> needs { Mac, Tiny } {
         }
         _ => {}
     }
-    let s = open_session(m) catch { Stop { why } => {
+    let s = open_session(m, lang) catch { Stop { why } => {
         notice(why)
         return .None
     } }
@@ -122,7 +145,7 @@ fn start_recording(m: Models, mic: str) -> Option<Session> needs { Mac, Tiny } {
     }
     Mac.escape(true)
     Mac.icon(true)
-    Mac.overlay("Ascult…", true)
+    Mac.overlay("Listening…", true)
     .Some(s)
 }
 
@@ -147,8 +170,7 @@ fn deliver(text: str) needs { Mac } {
 }
 
 fn settings_path() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "."
-    "$home/Library/Application Support/Zi/settings.json"
+    "${data_dir()}/settings.json"
 }
 
 fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
@@ -190,13 +212,19 @@ fn list_mics() -> Vec<Mic> needs { Mac } {
     mics
 }
 
-fn show_settings(s: Settings, mics: [Mic]) needs { Mac } {
+fn show_settings(s: Settings, lang: u64, mics: [Mic]) needs { Mac } {
     let names = ""
     for i in 0..mics.len() {
         if i > 0 { names.push("\n") }
         names.push(mics[i].name)
     }
+    let langs = ""
+    for i in 0..LANGS.len() {
+        if i > 0 { langs.push("\n") }
+        langs.push(LANGS[i].name)
+    }
     Mac.form_begin()
+    Mac.form_choice(Field.Language.id(), "Language", langs, lang.to_i32(), true)
     Mac.form_shortcut(Field.Shortcut.id(), "Shortcut", s.key, s.mods)
     Mac.form_choice(Field.Mode.id(), "To dictate", "Hold\nPress twice", if s.toggle { 1 } else { 0 }, false)
     Mac.form_choice(Field.Mic.id(), "Microphone", names, mic_index(mics, s.mic), true)
@@ -209,19 +237,42 @@ fn show_settings(s: Settings, mics: [Mic]) needs { Mac } {
     Mac.form_show()
 }
 
+/// Fetches the pack of `LANGS[lang]`; `.Loading` and `.Loaded` events follow.
+fn download(lang: u64) needs { Mac, std.sys.Env } {
+    let pack = LANGS[lang].pack.clone()
+    let to = pack_path(pack) ?? ""
+    Mac.overlay("Downloading ${LANGS[lang].name}…", false)
+    Mac.download("$PACKS_AT/$pack.tzf.gz", pack_sha(pack), to)
+}
+
 fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let first = !(std.sys.Fs.exists(settings_path()) ?? true)
     let settings = load_settings()
     Mac.start()
     Mac.icon(false)
-    let m = load_models()?
     apply(settings)
+
+    // The language in use, and the one that takes over as soon as its pack is there.
+    let lang = lang_index(settings.lang)
+    let next: Option<u64> = .None
+    if !have_pack(LANGS[lang].pack) {
+        next = .Some(lang)
+        download(lang)
+        lang = lang_index("ro")
+    }
+    let m = load_models(LANGS[lang].pack)?
     if Mac.mic_permission() == 0 { Mac.mic_ask() }
 
     let phase: Phase = .Idle
     let session: Option<Session> = .None
     let speech = Speech.new()
     let last = ""
-    let mics: Vec<Mic> = []
+    let mics: Vec<Mic> = list_mics()
+    if first {
+        // Nothing else shows that Zi is running, or that it speaks more than Romanian.
+        save_settings(settings)
+        show_settings(settings, lang, mics)
+    }
     let buf: Vec<f32> = Vec.filled(5120, 0.0)
 
     while true {
@@ -233,7 +284,20 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                 .CopyLast => Mac.copy(last)
                 .Settings => {
                     mics = list_mics()
-                    show_settings(settings, mics)
+                    show_settings(settings, next ?? lang, mics)
+                }
+                .Set(.Language, i) => if i >= 0 && i.to_u64() < LANGS.len() {
+                    Mac.download_cancel()
+                    next = .Some(i.to_u64())
+                    if have_pack(LANGS[i.to_u64()].pack) { Mac.overlay_hide(0.0) } else { download(i.to_u64()) }
+                }
+                .Loading(percent) => if session.is_none() && next is .Some(n) {
+                    Mac.overlay("Downloading ${LANGS[n].name}… $percent%", false)
+                }
+                .Loaded(ok) => if !ok && next is .Some(n) {
+                    next = .None
+                    if session.is_none() { notice("${LANGS[n].name} didn't download. Still using ${LANGS[lang].name}") }
+                    if Mac.form_open() { show_settings(settings, lang, mics) }
                 }
                 .Set(.Login, on) => Mac.set_login(on != 0)
                 .Access | .Set(.Pasting, _) => Mac.ask_paste()
@@ -242,7 +306,7 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                         save_settings(settings)
                         apply(settings)
                     }
-                    if (f == .Position || f == .Glass) && session.is_none() { notice("Așa arată textul dictat.") }
+                    if (f == .Position || f == .Glass) && session.is_none() { notice("Your words will look like this.") }
                 }
                 .Quit => {
                     Mac.mic_stop(0.0)
@@ -254,7 +318,7 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                 .Nothing => {}
                 .Start => {
                     speech = Speech.new()
-                    session = start_recording(m, settings.mic)
+                    session = start_recording(m, LANGS[lang].code, settings.mic)
                     if session.is_none() { phase = .Idle }
                 }
                 .Discard => if session is .Some(s) {
@@ -273,6 +337,22 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
                     Mac.can_copy(!last.is_empty())
                     deliver(if settings.space && !last.is_empty() { "$last " } else { last.clone() })
                 }
+            }
+        }
+        if session.is_none() && next is .Some(n) && have_pack(LANGS[n].pack) {
+            next = .None
+            try {
+                if LANGS[n].pack != LANGS[lang].pack {
+                    let old = m
+                    m = load_models(LANGS[n].pack)?
+                    Tiny.unload(old)
+                }
+                lang = n
+                settings.lang = LANGS[n].code.clone()
+                save_settings(settings)
+                notice("Now listening in ${LANGS[n].name}")
+            } catch {
+                Stop { why } => notice(why)
             }
         }
         if session is .Some(s) {

@@ -5,7 +5,7 @@ namespace zi
 const SLIP: f64 = 0.3
 
 @derive(Copy, Eq)
-enum Event { Down, Up, Cancel, CopyLast, Settings, Access, Quit, Set(Field, i32) }
+enum Event { Down, Up, Cancel, CopyLast, Settings, Access, Quit, Loading(i32), Loaded(bool), Set(Field, i32) }
 
 /// The numbers match the `EV_` ones in native/mac.m.
 fn Event.of_code(code: i32, value: i32) -> Option<Event> {
@@ -17,6 +17,8 @@ fn Event.of_code(code: i32, value: i32) -> Option<Event> {
         5 => .Some(.Settings)
         6 => .Some(.Access)
         7 => .Some(.Quit)
+        8 => .Some(.Loading(value))
+        9 => .Some(.Loaded(value != 0))
         _ => if Field.of_id(code - 100) is .Some(f) { .Some(.Set(f, value)) } else { .None }
     }
 }
@@ -55,7 +57,8 @@ fn Phase.on(mut p: Phase, e: Event, at: f64, toggle: bool) -> Step {
 fn tail_of(text: str, most: u64) -> str {
     if text.len() <= most { return text.clone() }
     let from = text.floor_char_boundary(text.len() - most)
-    let at = text.find_from(" ", from) ?? from
+    let space = text.find_from(" ", from) ?? from
+    let at = if space - from < 40 { space } else { from } // not every language has spaces
     "…${text[at..]}"
 }
 

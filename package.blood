@@ -8,7 +8,7 @@ Package {
             c_sources: ["native/mac.m"]
             c_flags: ["-fobjc-arc"]
             lib_dirs: ["vendor/lib"]
-            libs: ["tinyasr"]
+            libs: ["tinyasr", "z"]
             frameworks: ["AppKit", "Carbon", "AudioToolbox", "CoreAudio", "AVFoundation", "ServiceManagement", "Symbols", "QuartzCore"]
         }
     }

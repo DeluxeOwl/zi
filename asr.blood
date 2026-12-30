@@ -1,4 +1,4 @@
-/// tinyasr, with the Romanian model: samples in, text out.
+/// tinyasr: samples in, text out.
 namespace zi
 
 @repr(transparent) struct Models { priv raw: u64 }
@@ -6,6 +6,7 @@ namespace zi
 
 extern service Tiny {
     fn load(asr: std.ffi.CStr, vad: std.ffi.CStr, mut err: [u8]) -> Option<Models> = "tinyasr_load_file"
+    fn unload(m: Models) = "tinyasr_free"
     fn threads(m: Models, n: u32) = "tinyasr_set_threads"
     fn open(m: Models, lang: std.ffi.CStr, clock: u64, beam: u32, low_cpu: i32, mut err: [u8]) -> Option<Session> = "tinyasr_session_new"
     fn push(s: Session, pcm: [f32]) -> Option<std.ffi.CStr> = "tinyasr_session_push"
