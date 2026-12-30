@@ -3,7 +3,7 @@
 Dictation for the Mac, in 75 languages. Hold <kbd>⌥ Space</kbd>, speak, let go: your words land where the cursor is.
 
 - **Private:** speech is recognized on your Mac. Zi only goes online to download a language.
-- **Small:** a 43 MB app, using about 70 MB of memory.
+- **Small:** a 44 MB app, using about 70 MB of memory.
 - **Live:** see the words as you say them.
 - **Hackable:** rewrite the text with a shell script before it's pasted.
 
