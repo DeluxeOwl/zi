@@ -16,14 +16,14 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build zi.main -o "$app/Contents/MacOS/zi"
 cp Info.plist "$app/Contents/"
-cp models/ro-sq.tzf models/silero_vad.onnx "$app/Contents/Resources/"
+cp models/ro-sq.tzf models/silero_vad.onnx assets/Zi.icns "$app/Contents/Resources/"
 
 # A real identity keeps the Accessibility permission across rebuilds; ad-hoc signing loses it.
 id=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')
 codesign --force --sign "${id:--}" "$app"
 
 if [ "${1:-}" = --install ]; then
-  osascript -e 'quit app id "ro.surugiu.zi"' 2>/dev/null || true
+  pkill -f /Applications/Zi.app/Contents/MacOS/zi && sleep 1 || true
   rm -rf /Applications/Zi.app
   cp -R "$app" /Applications/
   open /Applications/Zi.app

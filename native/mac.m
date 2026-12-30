@@ -104,29 +104,59 @@ static void on_audio(void *user, AudioQueueRef q, AudioQueueBufferRef b, const A
     AudioQueueEnqueueBuffer(q, b, 0, NULL);
 }
 
-// The Mac's own microphone, so AirPods stay in their good playback mode; nil on a Mac without one.
-static NSString *builtin_mic(void) {
-    AudioObjectPropertyAddress a = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
-                                    kAudioObjectPropertyElementMain};
+static AudioObjectPropertyAddress prop(AudioObjectPropertySelector what, AudioObjectPropertyScope scope) {
+    return (AudioObjectPropertyAddress){what, scope, kAudioObjectPropertyElementMain};
+}
+
+static NSString *device_text(AudioDeviceID id, AudioObjectPropertySelector what) {
+    AudioObjectPropertyAddress a = prop(what, kAudioObjectPropertyScopeGlobal);
+    CFStringRef t = NULL;
+    UInt32 size = sizeof t;
+    if (AudioObjectGetPropertyData(id, &a, 0, NULL, &size, &t) || !t) return @"";
+    return CFBridgingRelease(t);
+}
+
+// Every microphone as @[uid, name], the Mac's own first.
+static NSArray<NSArray<NSString *> *> *all_mics(bool *has_builtin) {
+    NSMutableArray *found = [NSMutableArray new];
+    AudioObjectPropertyAddress a = prop(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal);
     AudioDeviceID ids[128];
     UInt32 size = sizeof ids;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, ids)) return nil;
+    *has_builtin = false;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, ids)) return found;
     for (UInt32 i = 0; i < size / sizeof *ids; i++) {
-        UInt32 transport = 0, s = sizeof transport, streams = 0;
-        AudioObjectPropertyAddress t = {kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        AudioObjectPropertyAddress in = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput,
-                                         kAudioObjectPropertyElementMain};
-        AudioObjectPropertyAddress u = {kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
-                                        kAudioObjectPropertyElementMain};
-        if (AudioObjectGetPropertyData(ids[i], &t, 0, NULL, &s, &transport)) continue;
-        if (transport != kAudioDeviceTransportTypeBuiltIn) continue;
+        AudioObjectPropertyAddress in = prop(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+        AudioObjectPropertyAddress t = prop(kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal);
+        UInt32 streams = 0, transport = 0, s = sizeof transport;
         if (AudioObjectGetPropertyDataSize(ids[i], &in, 0, NULL, &streams) || streams == 0) continue;
-        CFStringRef uid = NULL;
-        s = sizeof uid;
-        if (!AudioObjectGetPropertyData(ids[i], &u, 0, NULL, &s, &uid) && uid) return CFBridgingRelease(uid);
+        AudioObjectGetPropertyData(ids[i], &t, 0, NULL, &s, &transport);
+        NSString *uid = device_text(ids[i], kAudioDevicePropertyDeviceUID);
+        if (!uid.length || transport == kAudioDeviceTransportTypeAggregate) continue;
+        NSArray *mic = @[uid, device_text(ids[i], kAudioObjectPropertyName)];
+        if (transport == kAudioDeviceTransportTypeBuiltIn && !*has_builtin) {
+            [found insertObject:mic atIndex:0];
+            *has_builtin = true;
+        } else {
+            [found addObject:mic];
+        }
     }
-    return nil;
+    return found;
+}
+
+static size_t copy_out(NSString *t, uint8_t *out, size_t cap) {
+    NSData *d = [t dataUsingEncoding:NSUTF8StringEncoding];
+    if (d.length > cap) return 0;
+    memcpy(out, d.bytes, d.length);
+    return d.length;
+}
+
+// Copies the uid (or the name) of microphone `i` into `out`. Returns its length, 0 past the last one.
+size_t mac_mic_info(uint32_t i, bool name, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        bool builtin;
+        NSArray *mics = all_mics(&builtin);
+        return i < mics.count ? copy_out(mics[i][name ? 1 : 0], out, cap) : 0;
+    }
 }
 
 // Stops after `tail` more seconds: the last syllable is still in the microphone's buffers at key-up.
@@ -138,18 +168,23 @@ void mac_mic_stop(double tail) {
     g_queue = NULL;
 }
 
-// Starts recording. 0 on success, else an OSStatus.
-int32_t mac_mic_start(void) {
+// Starts recording from `want`: a microphone's uid, "builtin" or "default". 0 on success, else an OSStatus.
+int32_t mac_mic_start(const uint8_t *want, size_t want_len) {
     @autoreleasepool {
         mac_mic_stop(0);
         pcm_reset();
         AudioStreamBasicDescription fmt = pcm_format();
         OSStatus e = AudioQueueNewInput(&fmt, on_audio, NULL, NULL, NULL, 0, &g_queue);
         if (e) { g_queue = NULL; return e; }
-        NSString *mic = builtin_mic();
-        if (mic) {
+        NSString *mic = text_of(want, want_len);
+        if ([mic isEqual:@"builtin"]) {
+            bool builtin;
+            NSArray *mics = all_mics(&builtin);
+            mic = builtin ? mics[0][0] : @"default";
+        }
+        if (![mic isEqual:@"default"]) {
             CFStringRef uid = (__bridge CFStringRef)mic;
-            AudioQueueSetProperty(g_queue, kAudioQueueProperty_CurrentDevice, &uid, sizeof uid); // else the default mic
+            AudioQueueSetProperty(g_queue, kAudioQueueProperty_CurrentDevice, &uid, sizeof uid); // unplugged: the default mic
         }
         for (int i = 0; i < 4 && !e; i++) {
             AudioQueueBufferRef b;
@@ -178,13 +213,13 @@ void mac_mic_ask(void) {
 // ---- events --------------------------------------------------------------------------------
 // The numbers match `Event.of_code` in app.blood.
 
-enum { EV_DOWN = 1, EV_UP, EV_CANCEL, EV_COPY_LAST, EV_LOGIN, EV_ACCESS, EV_QUIT };
-static int32_t g_events[64];
+enum { EV_DOWN = 1, EV_UP, EV_CANCEL, EV_COPY_LAST, EV_SETTINGS, EV_ACCESS, EV_QUIT, EV_FIELD = 100 };
+static int32_t g_events[64], g_values[64];
 static double g_times[64];
 static unsigned g_head, g_tail;
 
-static void push_event(int32_t e, double at) {
-    if (g_tail - g_head < 64) { g_events[g_tail % 64] = e; g_times[g_tail % 64] = at; g_tail++; }
+static void push_event(int32_t e, double at, int32_t value) {
+    if (g_tail - g_head < 64) { g_events[g_tail % 64] = e; g_values[g_tail % 64] = value; g_times[g_tail % 64] = at; g_tail++; }
     // Wakes `mac_wait`, which may be sleeping in nextEventMatchingMask.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
                                        timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
@@ -202,60 +237,105 @@ void mac_wait(double seconds) {
     }
 }
 
-// The next event and when it happened, or 0.
-int32_t mac_event(double *at) {
+// The next event, when it happened and the setting's new value, or 0.
+int32_t mac_event(double *at, int32_t *value) {
     if (g_head == g_tail) return 0;
     *at = g_times[g_head % 64];
+    *value = g_values[g_head % 64];
     return g_events[g_head++ % 64];
 }
 
 // ---- shortcut ------------------------------------------------------------------------------
 
 enum { HOT_TALK = 1, HOT_ESC };
-static EventHotKeyRef g_esc;
+static EventHotKeyRef g_talk, g_esc[2];
+static uint32_t g_mods;
 
 static OSStatus on_hotkey(EventHandlerCallRef next, EventRef ev, void *user) {
     EventHotKeyID id;
     GetEventParameter(ev, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof id, NULL, &id);
     BOOL down = GetEventKind(ev) == kEventHotKeyPressed;
-    if (id.id == HOT_TALK) push_event(down ? EV_DOWN : EV_UP, GetEventTime(ev));
-    else if (down) push_event(EV_CANCEL, GetEventTime(ev));
+    if (id.id == HOT_TALK) push_event(down ? EV_DOWN : EV_UP, GetEventTime(ev), 0);
+    else if (down) push_event(EV_CANCEL, GetEventTime(ev), 0);
     return noErr;
 }
 
-// Option+Space, everywhere. 0 on success.
-int32_t mac_hotkey(void) {
-    EventTypeSpec kinds[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
-    InstallEventHandler(GetEventDispatcherTarget(), on_hotkey, 2, kinds, NULL, NULL);
-    EventHotKeyRef ref;
-    return RegisterEventHotKey(kVK_Space, optionKey, (EventHotKeyID){'zizi', HOT_TALK}, GetEventDispatcherTarget(), 0, &ref);
+static OSStatus hot(uint32_t key, uint32_t mods, uint32_t id, EventHotKeyRef *ref) {
+    return RegisterEventHotKey(key, mods, (EventHotKeyID){'zizi', id}, GetEventDispatcherTarget(), 0, ref);
 }
 
-// Escape belongs to other apps, except while recording.
-void mac_escape(bool on) {
-    if (on && !g_esc) {
-        // Option is usually still held.
-        RegisterEventHotKey(kVK_Escape, optionKey, (EventHotKeyID){'zizi', HOT_ESC}, GetEventDispatcherTarget(), 0, &g_esc);
-    } else if (!on && g_esc) {
-        UnregisterEventHotKey(g_esc);
-        g_esc = NULL;
+static void unhot(EventHotKeyRef *ref) {
+    if (*ref) UnregisterEventHotKey(*ref);
+    *ref = NULL;
+}
+
+// Makes this key, with these Carbon modifiers, the shortcut everywhere. 0 on success.
+int32_t mac_hotkey(uint32_t key, uint32_t mods) {
+    static bool installed;
+    if (!installed) {
+        EventTypeSpec kinds[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
+        InstallEventHandler(GetEventDispatcherTarget(), on_hotkey, 2, kinds, NULL, NULL);
+        installed = true;
     }
+    unhot(&g_talk);
+    g_mods = mods;
+    return hot(key, mods, HOT_TALK, &g_talk);
+}
+
+// Escape belongs to other apps, except while recording. The shortcut's modifiers may still be held.
+void mac_escape(bool on) {
+    unhot(&g_esc[0]);
+    unhot(&g_esc[1]);
+    if (!on) return;
+    hot(kVK_Escape, 0, HOT_ESC, &g_esc[0]);
+    if (g_mods) hot(kVK_Escape, g_mods, HOT_ESC, &g_esc[1]);
+}
+
+// "⌥Space", for a key code and Carbon modifiers.
+static NSString *shortcut_name(uint32_t key, uint32_t mods) {
+    NSMutableString *t = [NSMutableString new];
+    if (mods & controlKey) [t appendString:@"⌃"];
+    if (mods & optionKey) [t appendString:@"⌥"];
+    if (mods & shiftKey) [t appendString:@"⇧"];
+    if (mods & cmdKey) [t appendString:@"⌘"];
+    NSDictionary *named = @{@(kVK_Space): @"Space", @(kVK_Return): @"↩", @(kVK_Tab): @"⇥", @(kVK_Delete): @"⌫",
+        @(kVK_LeftArrow): @"←", @(kVK_RightArrow): @"→", @(kVK_UpArrow): @"↑", @(kVK_DownArrow): @"↓",
+        @(kVK_F1): @"F1", @(kVK_F2): @"F2", @(kVK_F3): @"F3", @(kVK_F4): @"F4", @(kVK_F5): @"F5", @(kVK_F6): @"F6",
+        @(kVK_F7): @"F7", @(kVK_F8): @"F8", @(kVK_F9): @"F9", @(kVK_F10): @"F10", @(kVK_F11): @"F11", @(kVK_F12): @"F12",
+        @(kVK_F13): @"F13", @(kVK_F14): @"F14", @(kVK_F15): @"F15", @(kVK_F16): @"F16", @(kVK_F17): @"F17",
+        @(kVK_F18): @"F18", @(kVK_F19): @"F19", @(kVK_F20): @"F20"};
+    if (named[@(key)]) { [t appendString:named[@(key)]]; return t; }
+    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    CFDataRef layout = src ? TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    UniChar c[4];
+    UniCharCount n = 0;
+    UInt32 dead = 0;
+    if (layout) UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), key, kUCKeyActionDisplay, 0,
+                               LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, c);
+    if (src) CFRelease(src);
+    if (n) [t appendString:[NSString stringWithCharacters:c length:n].uppercaseString];
+    else [t appendFormat:@"key %u", key];
+    return t;
 }
 
 // ---- menu bar ------------------------------------------------------------------------------
 
-@interface ZiMenu : NSObject <NSMenuDelegate>
+@interface ZiMenu : NSObject <NSMenuDelegate, NSApplicationDelegate>
 @end
 
 static NSStatusItem *g_item;
 static ZiMenu *g_menu;
-static NSMenuItem *g_copy, *g_login, *g_access;
+static NSMenuItem *g_copy, *g_hint, *g_access;
 
 @implementation ZiMenu
-- (void)picked:(NSMenuItem *)i { push_event((int32_t)i.tag, mac_now()); }
+- (void)picked:(NSMenuItem *)i { push_event((int32_t)i.tag, mac_now(), 0); }
 - (void)menuNeedsUpdate:(NSMenu *)m {
-    g_login.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled;
     g_access.hidden = AXIsProcessTrusted();
+}
+// Opening Zi again shows its settings, also when the menu bar has no room for the icon.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v {
+    push_event(EV_SETTINGS, mac_now(), 0);
+    return NO;
 }
 @end
 
@@ -270,17 +350,26 @@ void mac_app_start(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSApp.activationPolicy = NSApplicationActivationPolicyAccessory;
-        [NSApp finishLaunching];
         g_menu = [ZiMenu new];
+        NSApp.delegate = g_menu;
+        // Never visible, but it's what makes ⌘W and ⌘Q work in the settings window.
+        NSMenu *bar = [NSMenu new], *app = [NSMenu new];
+        [bar addItemWithTitle:@"" action:nil keyEquivalent:@""].submenu = app;
+        [app addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+        NSMenuItem *quit = add_item(app, @"Quit Zi", EV_QUIT);
+        quit.keyEquivalent = @"q";
+        NSApp.mainMenu = bar;
+        [NSApp finishLaunching];
         NSMenu *m = [NSMenu new];
         m.delegate = g_menu;
         m.autoenablesItems = NO;
-        [m addItemWithTitle:@"Hold ⌥Space and speak Romanian" action:nil keyEquivalent:@""].enabled = NO;
+        g_hint = [m addItemWithTitle:@"" action:nil keyEquivalent:@""];
+        g_hint.enabled = NO;
         [m addItem:NSMenuItem.separatorItem];
         g_copy = add_item(m, @"Copy Last Dictation", EV_COPY_LAST);
         g_copy.enabled = NO;
         g_access = add_item(m, @"Allow Pasting…", EV_ACCESS);
-        g_login = add_item(m, @"Start at Login", EV_LOGIN);
+        add_item(m, @"Settings…", EV_SETTINGS).keyEquivalent = @",";
         [m addItem:NSMenuItem.separatorItem];
         add_item(m, @"Quit Zi", EV_QUIT);
         g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
@@ -299,10 +388,19 @@ void mac_icon(bool recording) {
 
 void mac_can_copy(bool on) { g_copy.enabled = on; }
 
-void mac_toggle_login(void) {
-    SMAppService *s = SMAppService.mainAppService;
-    if (s.status == SMAppServiceStatusEnabled) [s unregisterAndReturnError:nil];
-    else [s registerAndReturnError:nil];
+// The menu's first line: how to dictate.
+void mac_hint(uint32_t key, uint32_t mods, bool toggle) {
+    @autoreleasepool {
+        g_hint.title = [NSString stringWithFormat:toggle ? @"Press %@ to start and stop" : @"Hold %@ and speak",
+                                                  shortcut_name(key, mods)];
+    }
+}
+
+bool mac_login(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
+
+void mac_set_login(bool on) {
+    if (on) [SMAppService.mainAppService registerAndReturnError:nil];
+    else [SMAppService.mainAppService unregisterAndReturnError:nil];
 }
 
 bool mac_can_paste(void) { return AXIsProcessTrusted(); }
@@ -312,14 +410,54 @@ void mac_ask_paste(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES});
 }
 
+// ---- glass ---------------------------------------------------------------------------------
+
+static bool g_light;
+static NSWindow *g_window; // the settings
+
+// Liquid Glass around `content`; before macOS 26, the blur that came before it.
+static NSView *glass_around(NSView *content, CGFloat radius) {
+    if (@available(macOS 26.0, *)) {
+        NSGlassEffectView *g = [NSGlassEffectView new];
+        g.cornerRadius = radius;
+        g.contentView = content;
+        return g;
+    }
+    NSVisualEffectView *v = [NSVisualEffectView new];
+    v.material = NSVisualEffectMaterialHUDWindow;
+    v.state = NSVisualEffectStateActive;
+    v.wantsLayer = YES;
+    v.layer.cornerRadius = radius;
+    v.layer.masksToBounds = YES;
+    content.frame = v.bounds;
+    content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [v addSubview:content];
+    return v;
+}
+
+// Dark or light glass, whatever is behind it. The regular style ignores its tint in windows that
+// aren't active, which the overlay never is, and then white words on a white page are unreadable.
+static void set_glass_look(NSWindow *w, NSView *v) {
+    w.appearance = [NSAppearance appearanceNamed:g_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    if (@available(macOS 26.0, *)) {
+        if (![v isKindOfClass:NSGlassEffectView.class]) return;
+        NSGlassEffectView *g = (NSGlassEffectView *)v;
+        g.style = NSGlassEffectViewStyleClear;
+        g.tintColor = [NSColor colorWithWhite:g_light ? 1 : 0 alpha:0.55];
+    }
+}
+
 // ---- overlay -------------------------------------------------------------------------------
 
 static NSPanel *g_panel;
+static NSView *g_glass;
 static NSTextField *g_label;
+static NSImageView *g_wave;
 static unsigned g_shown;
+static bool g_top, g_restyle;
 
 static void make_panel(void) {
-    g_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 40)
+    g_panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 44)
                                          styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                            backing:NSBackingStoreBuffered defer:NO];
     g_panel.level = NSStatusWindowLevel;
@@ -329,37 +467,57 @@ static void make_panel(void) {
     g_panel.ignoresMouseEvents = YES;
     g_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                  NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
-    NSView *back = g_panel.contentView;
-    back.wantsLayer = YES;
-    back.layer.backgroundColor = [NSColor colorWithWhite:0.08 alpha:0.92].CGColor;
-    back.layer.cornerRadius = 14;
+    NSView *content = [NSView new];
     g_label = [NSTextField wrappingLabelWithString:@""];
-    g_label.font = [NSFont systemFontOfSize:15];
+    g_label.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
     g_label.selectable = NO;
-    [back addSubview:g_label];
+    g_wave = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:nil]];
+    g_wave.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightSemibold];
+    g_wave.contentTintColor = NSColor.systemRedColor;
+    [content addSubview:g_wave];
+    [content addSubview:g_label];
+    g_glass = glass_around(content, 22);
+    g_panel.contentView = g_glass;
 }
 
-// Shows `text` at the bottom of the screen with the pointer; `dim` for hints rather than words.
-void mac_overlay(const uint8_t *text, size_t n, bool dim) {
+void mac_overlay_look(bool light, bool top) {
+    g_light = light;
+    g_top = top;
+    g_restyle = true;
+    if (g_window) set_glass_look(g_window, g_window.contentView);
+}
+
+// Shows `text` on the screen with the pointer; `live` while the microphone is on.
+void mac_overlay(const uint8_t *text, size_t n, bool live) {
     @autoreleasepool {
         if (!g_panel) make_panel();
         g_shown++;
+        NSString *t = text_of(text, n);
+        bool was_live = !g_wave.hidden;
+        if (!g_restyle && g_panel.visible && was_live == live && [g_label.stringValue isEqual:t]) return;
         NSScreen *screen = NSScreen.mainScreen;
         for (NSScreen *s in NSScreen.screens)
             if (NSMouseInRect(NSEvent.mouseLocation, s.frame, NO)) screen = s;
         NSRect area = screen.visibleFrame;
-        CGFloat most = MIN(620, area.size.width - 80), padx = 18, pady = 11;
-        g_label.stringValue = text_of(text, n);
-        g_label.textColor = dim ? [NSColor colorWithWhite:0.65 alpha:1] : NSColor.whiteColor;
-        g_label.preferredMaxLayoutWidth = most;
+        CGFloat most = MIN(620, area.size.width - 120), padx = 18, pady = 12, left = padx + (live ? 28 : 0);
+        g_restyle = false;
+        set_glass_look(g_panel, g_glass);
+        g_label.stringValue = t;
+        g_label.textColor = NSColor.labelColor;
         NSSize size = [g_label.cell cellSizeForBounds:NSMakeRect(0, 0, most, 10000)];
         size.width = ceil(size.width);
         size.height = ceil(size.height);
-        NSRect frame = NSMakeRect(NSMidX(area) - (size.width + 2 * padx) / 2, NSMinY(area) + 48,
-                                  size.width + 2 * padx, size.height + 2 * pady);
-        [g_panel setFrame:frame display:NO];
-        g_label.frame = NSMakeRect(padx, pady, size.width, size.height);
-        [g_panel display];
+        NSRect frame = {{0, 0}, {left + size.width + padx, size.height + 2 * pady}};
+        frame.origin.x = round(NSMidX(area) - frame.size.width / 2);
+        frame.origin.y = g_top ? NSMaxY(area) - 24 - frame.size.height : NSMinY(area) + 48;
+        g_wave.hidden = !live;
+        if (live && !(g_panel.visible && was_live))
+            [g_wave addSymbolEffect:[NSSymbolVariableColorEffect effect]
+                            options:[NSSymbolEffectOptions optionsWithRepeating]];
+        g_label.frame = NSMakeRect(left, pady, size.width, size.height);
+        g_wave.frame = NSMakeRect(padx, frame.size.height - pady - 19, 20, 20);
+        [g_panel setFrame:frame display:YES];
+        [g_panel invalidateShadow];
         [g_panel orderFrontRegardless];
     }
 }
@@ -371,6 +529,184 @@ void mac_overlay_hide(double seconds) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (mine == g_shown) [g_panel orderOut:nil];
     });
+}
+
+// ---- settings window -----------------------------------------------------------------------
+// Blood says which rows there are; a change comes back as event EV_FIELD + id with its new value.
+
+static NSGridView *g_grid;
+static bool g_trusted; // whether pasting was allowed when the rows were made
+
+@interface ZiForm : NSObject <NSWindowDelegate>
+@end
+static ZiForm *g_form;
+
+static void field_changed(NSInteger id, int32_t value) { push_event(EV_FIELD + (int32_t)id, mac_now(), value); }
+
+@implementation ZiForm
+- (void)flipped:(NSSwitch *)s { field_changed(s.tag, s.state == NSControlStateValueOn); }
+- (void)segment:(NSSegmentedControl *)s { field_changed(s.tag, (int32_t)s.selectedSegment); }
+- (void)popup:(NSPopUpButton *)p { field_changed(p.tag, (int32_t)p.indexOfSelectedItem); }
+- (void)pressed:(NSButton *)b { field_changed(b.tag, 1); }
+// Back from System Settings: the row that asks for permission may have to go.
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    if (AXIsProcessTrusted() != g_trusted) push_event(EV_SETTINGS, mac_now(), 0);
+}
+@end
+
+// Click it, then press the new shortcut. Escape keeps the old one.
+@interface ZiRecorder : NSButton
+@property uint32_t key, mods;
+@property (strong) id monitor;
+@end
+
+@implementation ZiRecorder
+- (void)showName { self.title = shortcut_name(self.key, self.mods); }
+- (void)finish {
+    if (!self.monitor) return;
+    [NSEvent removeMonitor:self.monitor];
+    self.monitor = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self showName];
+    field_changed(self.tag, (int32_t)(self.key | self.mods << 8)); // turns the shortcut back on too
+}
+- (void)record {
+    if (self.monitor) { [self finish]; return; }
+    unhot(&g_talk); // so the current shortcut can be pressed as well
+    self.title = @"Press keys…";
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(finish)
+                                               name:NSWindowDidResignKeyNotification object:self.window];
+    __weak ZiRecorder *me = self;
+    self.monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *e) {
+        uint32_t mods = 0;
+        if (e.modifierFlags & NSEventModifierFlagControl) mods |= controlKey;
+        if (e.modifierFlags & NSEventModifierFlagOption) mods |= optionKey;
+        if (e.modifierFlags & NSEventModifierFlagShift) mods |= shiftKey;
+        if (e.modifierFlags & NSEventModifierFlagCommand) mods |= cmdKey;
+        unichar c = e.charactersIgnoringModifiers.length ? [e.charactersIgnoringModifiers characterAtIndex:0] : 0;
+        bool fkey = c >= NSF1FunctionKey && c <= NSF35FunctionKey;
+        if (e.keyCode == kVK_Escape) { [me finish]; return nil; }
+        // A plain letter as a shortcut would make it impossible to type.
+        if (!fkey && !(mods & (controlKey | optionKey | cmdKey))) { NSBeep(); return nil; }
+        me.key = e.keyCode;
+        me.mods = mods;
+        [me finish];
+        return nil;
+    }];
+}
+@end
+
+static void add_row(const uint8_t *label, size_t n, NSView *control) {
+    NSTextField *l = [NSTextField labelWithString:text_of(label, n)];
+    [g_grid addRowWithViews:@[l, control]];
+}
+
+void mac_form_begin(void) {
+    @autoreleasepool {
+        if (!g_form) g_form = [ZiForm new];
+        g_trusted = AXIsProcessTrusted();
+        g_grid = [NSGridView gridViewWithNumberOfColumns:2 rows:0];
+        g_grid.rowSpacing = 14;
+        g_grid.columnSpacing = 28;
+        g_grid.rowAlignment = NSGridRowAlignmentFirstBaseline;
+        [g_grid columnAtIndex:1].xPlacement = NSGridCellPlacementTrailing;
+    }
+}
+
+void mac_form_switch(int32_t id, const uint8_t *label, size_t n, bool on) {
+    @autoreleasepool {
+        NSSwitch *s = [NSSwitch new];
+        s.state = on ? NSControlStateValueOn : NSControlStateValueOff;
+        s.tag = id;
+        s.target = g_form;
+        s.action = @selector(flipped:);
+        s.accessibilityLabel = text_of(label, n);
+        add_row(label, n, s);
+        [g_grid rowAtIndex:g_grid.numberOfRows - 1].rowAlignment = NSGridRowAlignmentNone;
+        [g_grid rowAtIndex:g_grid.numberOfRows - 1].yPlacement = NSGridCellPlacementCenter;
+    }
+}
+
+// `options` are separated by newlines: a few become segments, a list becomes a menu.
+void mac_form_choice(int32_t id, const uint8_t *label, size_t n, const uint8_t *options, size_t on, int32_t picked,
+                     bool menu) {
+    @autoreleasepool {
+        NSArray<NSString *> *names = [text_of(options, on) componentsSeparatedByString:@"\n"];
+        NSControl *c;
+        if (menu) {
+            NSPopUpButton *p = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
+            for (NSString *name in names) [p.menu addItemWithTitle:name action:nil keyEquivalent:@""];
+            [p selectItemAtIndex:picked];
+            [p.widthAnchor constraintLessThanOrEqualToConstant:240].active = YES;
+            p.action = @selector(popup:);
+            c = p;
+        } else {
+            NSSegmentedControl *s = [NSSegmentedControl segmentedControlWithLabels:names
+                                        trackingMode:NSSegmentSwitchTrackingSelectOne target:nil action:@selector(segment:)];
+            s.selectedSegment = picked;
+            c = s;
+        }
+        c.tag = id;
+        c.target = g_form;
+        c.accessibilityLabel = text_of(label, n);
+        add_row(label, n, c);
+    }
+}
+
+void mac_form_shortcut(int32_t id, const uint8_t *label, size_t n, uint32_t key, uint32_t mods) {
+    @autoreleasepool {
+        ZiRecorder *r = [ZiRecorder buttonWithTitle:@"" target:nil action:@selector(record)];
+        r.target = r;
+        r.tag = id;
+        r.key = key;
+        r.mods = mods;
+        [r showName];
+        add_row(label, n, r);
+    }
+}
+
+void mac_form_button(int32_t id, const uint8_t *label, size_t n, const uint8_t *title, size_t tn) {
+    @autoreleasepool {
+        NSButton *b = [NSButton buttonWithTitle:text_of(title, tn) target:g_form action:@selector(pressed:)];
+        b.tag = id;
+        add_row(label, n, b);
+    }
+}
+
+// Puts the rows on a glass window and brings it to the front.
+void mac_form_show(void) {
+    @autoreleasepool {
+        bool first = !g_window;
+        if (first) {
+            g_window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100)
+                styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskFullSizeContentView
+                  backing:NSBackingStoreBuffered defer:NO];
+            g_window.title = @"Zi";
+            g_window.titlebarAppearsTransparent = YES;
+            g_window.releasedWhenClosed = NO;
+            g_window.delegate = g_form;
+            g_window.movableByWindowBackground = YES;
+            g_window.opaque = NO;
+            g_window.backgroundColor = NSColor.clearColor;
+        }
+        NSView *content = [NSView new];
+        g_grid.translatesAutoresizingMaskIntoConstraints = NO;
+        [content addSubview:g_grid];
+        [NSLayoutConstraint activateConstraints:@[
+            [g_grid.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:28],
+            [g_grid.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-28],
+            [g_grid.topAnchor constraintEqualToAnchor:content.topAnchor constant:52],
+            [g_grid.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28],
+            [g_grid.widthAnchor constraintGreaterThanOrEqualToConstant:380],
+        ]];
+        NSSize size = content.fittingSize;
+        g_window.contentView = glass_around(content, 26);
+        set_glass_look(g_window, g_window.contentView);
+        [g_window setContentSize:size];
+        if (first) [g_window center];
+        [NSApp activate];
+        [g_window makeKeyAndOrderFront:nil];
+    }
 }
 
 // ---- output --------------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>ro.surugiu.zi</string>
 <key>CFBundleName</key><string>Zi</string>
+<key>CFBundleIconFile</key><string>Zi</string>
 <key>CFBundleExecutable</key><string>zi</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>

@@ -1,0 +1,90 @@
+/// What can be changed, how it's saved, and which rows the settings window shows.
+namespace zi
+
+@derive(std.Json, Eq)
+struct Settings {
+    /// A macOS key code and Carbon modifiers: Option+Space.
+    key: u32 = 49
+    mods: u32 = 2048
+    /// Press to start and press again to stop, instead of holding.
+    toggle: bool = false
+    /// A microphone's uid, "builtin" or "default".
+    mic: str = "builtin"
+    /// Show the words while speaking, not only that Zi is listening.
+    words: bool = true
+    top: bool = false
+    light: bool = false
+    /// End each dictation with a space, ready for the next one.
+    space: bool = false
+}
+
+fn Settings.new() -> Settings { Settings {} }
+
+/// A row in the settings window. Its number travels through native/mac.m and back.
+@derive(Copy, Eq)
+enum Field { Shortcut, Mode, Mic, Words, Position, Glass, Space, Login, Pasting }
+
+const FIELDS: [Field; 9] = [.Shortcut, .Mode, .Mic, .Words, .Position, .Glass, .Space, .Login, .Pasting]
+
+fn Field.id(f: Field) -> i32 {
+    for i in 0..FIELDS.len() {
+        if FIELDS[i] == f { return i.to_i32() }
+    }
+    0
+}
+
+fn Field.of_id(id: i32) -> Option<Field> {
+    if id < 0 || id.to_u64() >= FIELDS.len() { return .None }
+    .Some(FIELDS[id.to_u64()])
+}
+
+/// The microphones to choose from: what to save for each, and what to call it.
+struct Mic { uid: str, name: str }
+
+/// Changes one setting to what the window reports. False when there's nothing to save.
+fn Settings.set(mut s: Settings, f: Field, value: i32, mics: [Mic]) -> bool {
+    let on = value != 0
+    match f {
+        .Shortcut => {
+            s.key = value.to_u32() & 255
+            s.mods = value.to_u32() >> 8
+        }
+        .Mode => s.toggle = on
+        .Mic => {
+            if value < 0 || value.to_u64() >= mics.len() { return false }
+            s.mic = mics[value.to_u64()].uid.clone()
+        }
+        .Words => s.words = on
+        .Position => s.top = on
+        .Glass => s.light = on
+        .Space => s.space = on
+        .Login | .Pasting => return false // macOS keeps these
+    }
+    true
+}
+
+fn mic_index(mics: [Mic], uid: str) -> i32 {
+    for i in 0..mics.len() {
+        if mics[i].uid == uid { return i.to_i32() }
+    }
+    0
+}
+
+test "every field comes back from its number" {
+    for f in FIELDS { assert Field.of_id(f.id()) == .Some(f) }
+    assert Field.of_id(-1) == .None
+    assert Field.of_id(9) == .None
+}
+
+test "settings survive saving, and an older file gets the defaults" {
+    let s = Settings.new()
+    let mics: Vec<Mic> = [Mic { uid: "builtin", name: "Mac" }, Mic { uid: "usb-1", name: "USB" }]
+    assert s.set(.Shortcut, 49 + 256 * 4096, mics)
+    assert s.key == 49 && s.mods == 4096
+    assert s.set(.Mic, 1, mics) && s.mic == "usb-1"
+    assert !s.set(.Mic, 2, mics) && s.mic == "usb-1"
+    assert !s.set(.Login, 1, mics)
+    assert std.json.decode<Settings>(std.json.encode(s))? == s
+    let old = std.json.decode<Settings>("{\"toggle\":true}")?
+    assert old.toggle && old.key == 49 && old.mic == "builtin"
+}

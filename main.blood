@@ -8,20 +8,30 @@ extern service Mac {
     fn audio_read(mut out: [f32]) -> std.ffi.CSize = "mac_audio_read"
     fn mic_permission() -> i32 = "mac_mic_permission"
     fn mic_ask() = "mac_mic_ask"
-    fn mic_start() -> i32 = "mac_mic_start"
+    fn mic_info(i: u32, name: bool, mut out: [u8]) -> std.ffi.CSize = "mac_mic_info"
+    fn mic_start(want: [u8]) -> i32 = "mac_mic_start"
     fn mic_stop(tail: f64) = "mac_mic_stop"
     fn start() = "mac_app_start"
-    fn hotkey() -> i32 = "mac_hotkey"
+    fn hotkey(key: u32, mods: u32) -> i32 = "mac_hotkey"
     fn escape(on: bool) = "mac_escape"
     fn wait(seconds: f64) = "mac_wait"
-    fn event(mut at: f64) -> i32 = "mac_event"
+    fn event(mut at: f64, mut value: i32) -> i32 = "mac_event"
     fn icon(recording: bool) = "mac_icon"
     fn can_copy(on: bool) = "mac_can_copy"
-    fn toggle_login() = "mac_toggle_login"
+    fn hint(key: u32, mods: u32, toggle: bool) = "mac_hint"
+    fn login() -> bool = "mac_login"
+    fn set_login(on: bool) = "mac_set_login"
     fn can_paste() -> bool = "mac_can_paste"
     fn ask_paste() = "mac_ask_paste"
-    fn overlay(text: [u8], dim: bool) = "mac_overlay"
+    fn overlay_look(light: bool, top: bool) = "mac_overlay_look"
+    fn overlay(text: [u8], live: bool) = "mac_overlay"
     fn overlay_hide(seconds: f64) = "mac_overlay_hide"
+    fn form_begin() = "mac_form_begin"
+    fn form_switch(id: i32, label: [u8], on: bool) = "mac_form_switch"
+    fn form_choice(id: i32, label: [u8], options: [u8], picked: i32, menu: bool) = "mac_form_choice"
+    fn form_shortcut(id: i32, label: [u8], key: u32, mods: u32) = "mac_form_shortcut"
+    fn form_button(id: i32, label: [u8], title: [u8]) = "mac_form_button"
+    fn form_show() = "mac_form_show"
     fn copy(text: [u8]) = "mac_copy"
     fn paste(text: [u8]) = "mac_paste"
 }
@@ -85,11 +95,11 @@ fn transcribe(path: str) -> str needs { Mac, Tiny } fails { Stop } {
 
 /// Shows `text` for a few seconds.
 fn notice(text: str) needs { Mac } {
-    Mac.overlay(text, true)
+    Mac.overlay(text, false)
     Mac.overlay_hide(4.0)
 }
 
-fn start_recording(m: Models) -> Option<Session> needs { Mac, Tiny } {
+fn start_recording(m: Models, mic: str) -> Option<Session> needs { Mac, Tiny } {
     match Mac.mic_permission() {
         0 => {
             Mac.mic_ask()
@@ -105,7 +115,7 @@ fn start_recording(m: Models) -> Option<Session> needs { Mac, Tiny } {
         notice(why)
         return .None
     } }
-    if Mac.mic_start() != 0 {
+    if Mac.mic_start(mic) != 0 {
         Tiny.close(s)
         notice("The microphone didn't start")
         return .None
@@ -136,38 +146,115 @@ fn deliver(text: str) needs { Mac } {
     }
 }
 
-fn run_app() needs { Mac, Tiny } fails { Stop } {
+fn settings_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/Library/Application Support/Zi/settings.json"
+}
+
+fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let text = std.sys.Fs.read_text(settings_path()) ?? "{}"
+    std.json.decode<Settings>(text) ?? Settings.new()
+}
+
+fn save_settings(s: Settings) needs { Mac, std.sys.Env, std.sys.Fs } {
+    try {
+        let path = settings_path()
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.write_atomic(path, std.json.encode(s))?
+    } catch {
+        std.sys.IoError { .. } | std.NotFound => notice("Zi couldn't save its settings")
+    }
+}
+
+/// Makes the settings count, at the start and after each change.
+fn apply(s: Settings) needs { Mac } {
+    Mac.overlay_look(s.light, s.top)
+    Mac.hint(s.key, s.mods, s.toggle)
+    if Mac.hotkey(s.key, s.mods) != 0 { notice("macOS refused that shortcut. Pick another one in Settings") }
+}
+
+fn list_mics() -> Vec<Mic> needs { Mac } {
+    let mics: Vec<Mic> = [
+        Mic { uid: "builtin", name: "This Mac’s microphone" }
+        Mic { uid: "default", name: "Same as macOS" }
+    ]
+    let buf: Vec<u8> = Vec.filled(512, 0)
+    for i in 0u32..64 {
+        let n = Mac.mic_info(i, false, mut buf).to_u64()
+        if n == 0 { break }
+        let uid = std.text.from_utf8_slice(buf[0..n]) ?? ""
+        let m = Mac.mic_info(i, true, mut buf).to_u64()
+        let name = std.text.from_utf8_slice(buf[0..m]) ?? ""
+        if !uid.is_empty() && !name.is_empty() { mics.push(Mic { uid, name }) }
+    }
+    mics
+}
+
+fn show_settings(s: Settings, mics: [Mic]) needs { Mac } {
+    let names = ""
+    for i in 0..mics.len() {
+        if i > 0 { names.push("\n") }
+        names.push(mics[i].name)
+    }
+    Mac.form_begin()
+    Mac.form_shortcut(Field.Shortcut.id(), "Shortcut", s.key, s.mods)
+    Mac.form_choice(Field.Mode.id(), "To dictate", "Hold\nPress twice", if s.toggle { 1 } else { 0 }, false)
+    Mac.form_choice(Field.Mic.id(), "Microphone", names, mic_index(mics, s.mic), true)
+    Mac.form_switch(Field.Words.id(), "Show words as I speak", s.words)
+    Mac.form_choice(Field.Position.id(), "Position", "Bottom\nTop", if s.top { 1 } else { 0 }, false)
+    Mac.form_choice(Field.Glass.id(), "Glass", "Dark\nLight", if s.light { 1 } else { 0 }, false)
+    Mac.form_switch(Field.Space.id(), "Add a space at the end", s.space)
+    Mac.form_switch(Field.Login.id(), "Start at login", Mac.login())
+    if !Mac.can_paste() { Mac.form_button(Field.Pasting.id(), "Pasting into other apps", "Allow…") }
+    Mac.form_show()
+}
+
+fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let settings = load_settings()
     Mac.start()
     Mac.icon(false)
     let m = load_models()?
-    if Mac.hotkey() != 0 { notice("Another app is using Option+Space") }
+    apply(settings)
     if Mac.mic_permission() == 0 { Mac.mic_ask() }
 
     let phase: Phase = .Idle
     let session: Option<Session> = .None
     let speech = Speech.new()
     let last = ""
+    let mics: Vec<Mic> = []
     let buf: Vec<f32> = Vec.filled(5120, 0.0)
 
     while true {
         Mac.wait(if session.is_some() { 0.08 } else { 3600.0 })
         let at: f64 = 0.0
-        while Event.of_code(Mac.event(mut at)) is .Some(e) {
+        let value: i32 = 0
+        while Event.of_code(Mac.event(mut at, mut value), value) is .Some(e) {
             match e {
                 .CopyLast => Mac.copy(last)
-                .Login => Mac.toggle_login()
-                .Access => Mac.ask_paste()
+                .Settings => {
+                    mics = list_mics()
+                    show_settings(settings, mics)
+                }
+                .Set(.Login, on) => Mac.set_login(on != 0)
+                .Access | .Set(.Pasting, _) => Mac.ask_paste()
+                .Set(f, v) => {
+                    if settings.set(f, v, mics) {
+                        save_settings(settings)
+                        apply(settings)
+                    }
+                    if (f == .Position || f == .Glass) && session.is_none() { notice("Așa arată textul dictat.") }
+                }
                 .Quit => {
                     Mac.mic_stop(0.0)
                     return
                 }
                 .Down | .Up | .Cancel => {}
             }
-            match phase.on(e, at) {
+            match phase.on(e, at, settings.toggle) {
                 .Nothing => {}
                 .Start => {
                     speech = Speech.new()
-                    session = start_recording(m)
+                    session = start_recording(m, settings.mic)
                     if session.is_none() { phase = .Idle }
                 }
                 .Discard => if session is .Some(s) {
@@ -184,19 +271,19 @@ fn run_app() needs { Mac, Tiny } fails { Stop } {
                     session = .None
                     last = speech.text()
                     Mac.can_copy(!last.is_empty())
-                    deliver(last)
+                    deliver(if settings.space && !last.is_empty() { "$last " } else { last.clone() })
                 }
             }
         }
         if session is .Some(s) {
             drain(s, mut speech, mut buf)
             let text = speech.text()
-            if !text.is_empty() { Mac.overlay(tail_of(text, 280), false) }
+            if settings.words && !text.is_empty() { Mac.overlay(tail_of(text, 280), true) }
         }
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     provide { Mac, Tiny } {
         try {
             let args = std.os.args()
