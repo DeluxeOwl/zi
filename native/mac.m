@@ -435,22 +435,15 @@ static NSView *glass_around(NSView *content, CGFloat radius) {
     return v;
 }
 
-// Dark or light glass, whatever is behind it. Regular glass blurs best, but ignores its tint in a
-// window that isn't active. The overlay never is, so there it's clear glass, which blurs too then.
-static void set_glass_look(NSWindow *w, NSView *v) {
+// Always the regular, frosted glass: the clear style shows the page behind sharply, over the words.
+static void set_look(NSWindow *w) {
     w.appearance = [NSAppearance appearanceNamed:g_light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
-    if (@available(macOS 26.0, *)) {
-        if (![v isKindOfClass:NSGlassEffectView.class]) return;
-        NSGlassEffectView *g = (NSGlassEffectView *)v;
-        g.style = w == g_window ? NSGlassEffectViewStyleRegular : NSGlassEffectViewStyleClear;
-        g.tintColor = [NSColor colorWithWhite:g_light ? 1 : 0 alpha:0.55];
-    }
 }
 
 // ---- overlay -------------------------------------------------------------------------------
 
 static NSPanel *g_panel;
-static NSView *g_glass;
+static NSView *g_shade;
 static NSTextField *g_label;
 static NSImageView *g_wave;
 static unsigned g_shown;
@@ -467,24 +460,26 @@ static void make_panel(void) {
     g_panel.ignoresMouseEvents = YES;
     g_panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                  NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
-    NSView *content = [NSView new];
+    g_shade = [NSView new];
+    g_shade.wantsLayer = YES;
+    g_shade.layer.cornerRadius = 22;
+    g_shade.layer.cornerCurve = kCACornerCurveContinuous;
     g_label = [NSTextField wrappingLabelWithString:@""];
     g_label.font = [NSFont systemFontOfSize:15 weight:NSFontWeightMedium];
     g_label.selectable = NO;
     g_wave = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"waveform" accessibilityDescription:nil]];
     g_wave.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightSemibold];
     g_wave.contentTintColor = NSColor.systemRedColor;
-    [content addSubview:g_wave];
-    [content addSubview:g_label];
-    g_glass = glass_around(content, 22);
-    g_panel.contentView = g_glass;
+    [g_shade addSubview:g_wave];
+    [g_shade addSubview:g_label];
+    g_panel.contentView = glass_around(g_shade, 22);
 }
 
 void mac_overlay_look(bool light, bool top) {
     g_light = light;
     g_top = top;
     g_restyle = true;
-    if (g_window) set_glass_look(g_window, g_window.contentView);
+    if (g_window) set_look(g_window);
 }
 
 // Shows `text` on the screen with the pointer; `live` while the microphone is on.
@@ -501,7 +496,9 @@ void mac_overlay(const uint8_t *text, size_t n, bool live) {
         NSRect area = screen.visibleFrame;
         CGFloat most = MIN(620, area.size.width - 120), padx = 18, pady = 12, left = padx + (live ? 28 : 0);
         g_restyle = false;
-        set_glass_look(g_panel, g_glass);
+        set_look(g_panel);
+        // Glass takes on the brightness of the page behind it; this keeps the words readable on any.
+        g_shade.layer.backgroundColor = [NSColor colorWithWhite:g_light ? 1 : 0 alpha:0.4].CGColor;
         g_label.stringValue = t;
         g_label.textColor = NSColor.labelColor;
         NSSize size = [g_label.cell cellSizeForBounds:NSMakeRect(0, 0, most, 10000)];
@@ -700,8 +697,8 @@ void mac_form_show(void) {
             [g_grid.widthAnchor constraintGreaterThanOrEqualToConstant:380],
         ]];
         NSSize size = content.fittingSize;
-        g_window.contentView = glass_around(content, 26);
-        set_glass_look(g_window, g_window.contentView);
+        g_window.contentView = glass_around(content, 16); // the corner macOS gives a titled window
+        set_look(g_window);
         [g_window setContentSize:size];
         if (first) [g_window center];
         [NSApp activate];

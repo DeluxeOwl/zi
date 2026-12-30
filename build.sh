@@ -18,9 +18,14 @@ blood build zi.main -o "$app/Contents/MacOS/zi"
 cp Info.plist "$app/Contents/"
 cp models/ro-sq.tzf models/silero_vad.onnx assets/Zi.icns "$app/Contents/Resources/"
 
-# A real identity keeps the Accessibility permission across rebuilds; ad-hoc signing loses it.
-id=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')
-codesign --force --sign "${id:--}" "$app"
+if [ -n "${ZI_SIGN:-}" ]; then
+  # For other people's Macs: notarization wants the hardened runtime and a timestamp.
+  codesign --force --options runtime --timestamp --entitlements Zi.entitlements --sign "$ZI_SIGN" "$app"
+else
+  # A real identity keeps the Accessibility permission across rebuilds; ad-hoc signing loses it.
+  id=$(security find-identity -v -p codesigning | awk '/Apple Development/ {print $2; exit}')
+  codesign --force --sign "${id:--}" "$app"
+fi
 
 if [ "${1:-}" = --install ]; then
   pkill -f /Applications/Zi.app/Contents/MacOS/zi && sleep 1 || true

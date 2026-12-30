@@ -9,7 +9,7 @@ Package {
             c_flags: ["-fobjc-arc"]
             lib_dirs: ["vendor/lib"]
             libs: ["tinyasr"]
-            frameworks: ["AppKit", "Carbon", "AudioToolbox", "CoreAudio", "AVFoundation", "ServiceManagement", "Symbols"]
+            frameworks: ["AppKit", "Carbon", "AudioToolbox", "CoreAudio", "AVFoundation", "ServiceManagement", "Symbols", "QuartzCore"]
         }
     }
 }
