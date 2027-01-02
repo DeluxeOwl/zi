@@ -412,8 +412,45 @@ void mac_ask_paste(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES});
 }
 
-// Opens the Accessibility list, which macOS 27 calls Device Control and Data Access. macOS may show the prompt above only once, so a button can't rely on it.
+static NSPanel *g_help;
+
+// A picture of the switch to turn on. It floats beside System Settings until Zi is allowed, or it's closed.
+static void show_help(void) {
+    NSString *name = @"allow";
+    if (@available(macOS 27.0, *)) name = @"allow-27"; // the list has a new name there
+    NSImage *picture = [NSBundle.mainBundle imageForResource:name];
+    if (!picture || AXIsProcessTrusted()) return;
+    if (!g_help) {
+        NSSize size = NSMakeSize(448, round(448 * picture.size.height / picture.size.width));
+        NSImageView *v = [NSImageView imageViewWithImage:picture];
+        v.imageScaling = NSImageScaleProportionallyUpOrDown;
+        v.frame = NSMakeRect(0, 0, size.width, size.height);
+        v.accessibilityLabel = @"In System Settings, find Zi in the list and turn its switch on.";
+        g_help = [[NSPanel alloc] initWithContentRect:v.frame
+            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskNonactivatingPanel
+              backing:NSBackingStoreBuffered defer:NO];
+        g_help.title = @"Let Zi paste";
+        g_help.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        g_help.level = NSFloatingWindowLevel;
+        g_help.hidesOnDeactivate = NO;
+        g_help.releasedWhenClosed = NO;
+        g_help.contentView = v;
+        [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *t) {
+            if (g_help.visible && !AXIsProcessTrusted()) return;
+            [t invalidate];
+            [g_help close];
+            g_help = nil;
+        }];
+    }
+    NSRect s = NSScreen.mainScreen.visibleFrame;
+    [g_help setFrameOrigin:NSMakePoint(NSMaxX(s) - g_help.frame.size.width - 24, NSMinY(s) + 24)];
+    [g_help orderFrontRegardless];
+}
+
+// Opens the Accessibility list, which macOS 27 calls Device Control and Data Access, and shows what to do there.
+// macOS may show the prompt above only once, so a button can't rely on it.
 bool mac_access_settings(void) {
+    show_help();
     return [NSWorkspace.sharedWorkspace openURL:
         [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
 }

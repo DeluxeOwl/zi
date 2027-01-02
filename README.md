@@ -18,10 +18,14 @@ git clone https://github.com/DeluxeOwl/zi && cd zi
 ./build.sh --install
 ```
 
-Allow the microphone and Accessibility (for pasting; macOS 27 calls it Device Control and Data Access) when macOS asks.
-If Zi is switched on there but still doesn't paste, which can happen after a rebuild, remove it from the list with **−**
-and click **Allow…** in Zi's settings again. Then pick your language: Romanian and Albanian
-are built in, others download once, 30–40 MB each.
+Allow the microphone when macOS asks. To let Zi paste, click **Allow…** in its settings and turn on its switch:
+
+<p align="center"><img src="assets/allow-27.png" width="480" alt="System Settings, Privacy & Security, Device Control and Data Access: turn on the switch next to Zi"></p>
+
+Before macOS 27, the list is called *Accessibility*. Rebuilding Zi can make macOS forget the permission: remove Zi from
+the list with **−**, then click **Allow…** again.
+
+Then pick your language: Romanian and Albanian are built in, others download once, 30–40 MB each.
 
 ## Use
 

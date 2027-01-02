@@ -17,6 +17,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 blood build zi.main -o "$app/Contents/MacOS/zi"
 cp Info.plist "$app/Contents/"
 cp models/ro-sq.tzf models/silero_vad.onnx assets/Zi.icns "$app/Contents/Resources/"
+cp assets/allow.png assets/allow-27.png "$app/Contents/Resources/"
 cp vendor/tinyasr/LICENSE "$app/Contents/Resources/LICENSE-tinyasr"
 cp models/LICENSE-silero-vad "$app/Contents/Resources/"
 
