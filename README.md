@@ -18,7 +18,9 @@ git clone https://github.com/DeluxeOwl/zi && cd zi
 ./build.sh --install
 ```
 
-Allow the microphone and Accessibility (for pasting) when macOS asks. Then pick your language: Romanian and Albanian
+Allow the microphone and Accessibility (for pasting; macOS 27 calls it Device Control and Data Access) when macOS asks.
+If Zi is switched on there but still doesn't paste, which can happen after a rebuild, remove it from the list with **−**
+and click **Allow…** in Zi's settings again. Then pick your language: Romanian and Albanian
 are built in, others download once, 30–40 MB each.
 
 ## Use

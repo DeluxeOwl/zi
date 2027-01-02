@@ -23,6 +23,7 @@ extern service Mac {
     fn set_login(on: bool) = "mac_set_login"
     fn can_paste() -> bool = "mac_can_paste"
     fn ask_paste() = "mac_ask_paste"
+    fn access_settings() -> bool = "mac_access_settings"
     fn overlay_look(light: bool, top: bool) = "mac_overlay_look"
     fn overlay(text: [u8], live: bool) = "mac_overlay"
     fn overlay_hide(seconds: f64) = "mac_overlay_hide"
@@ -168,7 +169,7 @@ fn deliver(text: str) needs { Mac } {
         Mac.paste(text)
     } else {
         Mac.copy(text)
-        notice("Copied. To paste automatically, allow Zi under Accessibility")
+        notice("Copied. To paste automatically, click Allow in Zi’s settings")
         Mac.ask_paste()
     }
 }
@@ -320,7 +321,10 @@ fn run_app() needs { Mac, Tiny, std.sys.Env, std.sys.Fs, std.sys.Process } fails
                 }
                 .Set(.Hooks, _) => open_hooks()
                 .Set(.Login, on) => Mac.set_login(on != 0)
-                .Access | .Set(.Pasting, _) => Mac.ask_paste()
+                .Access | .Set(.Pasting, _) => {
+                    Mac.ask_paste() // also puts Zi in the list
+                    if !Mac.access_settings() { notice("Allow Zi in System Settings › Privacy & Security") }
+                }
                 .Set(f, v) => {
                     if settings.set(f, v, mics) {
                         save_settings(settings)

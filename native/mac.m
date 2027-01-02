@@ -412,6 +412,12 @@ void mac_ask_paste(void) {
     AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES});
 }
 
+// Opens the Accessibility list, which macOS 27 calls Device Control and Data Access. macOS may show the prompt above only once, so a button can't rely on it.
+bool mac_access_settings(void) {
+    return [NSWorkspace.sharedWorkspace openURL:
+        [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+}
+
 // ---- glass ---------------------------------------------------------------------------------
 
 static bool g_light;
